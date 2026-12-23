@@ -39,7 +39,8 @@ This is the last release of `snaphop-maps` (ADR 0013, Stack ADR 0022). The `snap
   `$SNAPHOP_MAPS_CREDENTIALS`, and their warnings `API_KEY_EXPIRING`, `API_KEY_EXPIRED`, `ENVIRONMENT_KEY_REPLACED`
   and `CREDENTIALS_EXPOSED`. An old credentials file is no longer read, and may be deleted: no key in it works.
 - `controlPlaneUrl` and `controlPlane` from `schema` and `credentials`: every service is SnapHop Maps behind the
-  control plane now, and `defaultUrl` is `https://mcp.snaphop.ai/maps`.
+  control plane now, and `defaultUrl` is `https://mcp.snaphop.ai/maps`. `credentials` also no longer answers `path`,
+  `sendsKeptKey` or `account`, since no key is kept.
 
 ### Security
 
