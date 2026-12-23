@@ -38,7 +38,7 @@ var skillClients = []skillClient{
 }
 
 // defaultSkillZip is where `skill pack` writes unless told otherwise.
-const defaultSkillZip = "snaphop-maps-skill.zip"
+const defaultSkillZip = "snaphop-skill.zip"
 
 // skillEpoch is every packed file's time, so the same skill always packs to the same bytes.
 var skillEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -91,7 +91,7 @@ func installSkill(inv *invocation) int {
 	}
 	if client == nil {
 		return inv.usage("INVALID_FLAG", fmt.Sprintf("--client %q is not a client skill install knows.", requested),
-			"Give --client as one of "+strings.Join(names, ", ")+". For claude.ai or ChatGPT, upload the zip from `snaphop-maps skill pack`.")
+			"Give --client as one of "+strings.Join(names, ", ")+". For claude.ai or ChatGPT, upload the zip from `snaphop skill pack`.")
 	}
 	clientDirectory := filepath.FromSlash(client.Directory)
 	// A project may come from anyone, so nothing is written outside it. The user's own skills directory

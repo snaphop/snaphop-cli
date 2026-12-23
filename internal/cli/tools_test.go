@@ -9,124 +9,115 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/snaphop/snaphop-cli/internal/catalog"
 )
 
-// TestEveryToolIsACommand holds the command table to the MCP server's tools/list, kept in
-// testdata/tools.json: every tool is a command, every argument is a flag, and every
-// flag that is sent is an argument the tool takes. Refresh the file with `snaphop-maps tools`
-// when the service's tools change.
+// mapsHarness is a harness whose $SNAPHOP_TOKEN is for a fake SnapHop Maps plane, as snaphop-maps 0.9.0
+// reached one through $SNAPHOP_MAPS_URL.
+func mapsHarness(t *testing.T, respond func(request) answer) (*service, *harness) {
+	t.Helper()
+	s := newService(t, respond)
+	h := newHarness(t, s)
+	h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
+	return s, h
+}
+
+// TestEveryToolIsACommand holds each product's commands to its copied tool file: every tool is a
+// command named for it, every argument a flag of the type it is, required as the tool requires it, and
+// its hints as the tool states them, explicitly.
 func TestEveryToolIsACommand(t *testing.T) {
 	t.Parallel()
-	var listed struct {
-		Tools []struct {
-			Name        string `json:"name"`
-			InputSchema struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-				Required   []string                   `json:"required"`
-			} `json:"inputSchema"`
-			Annotations struct {
-				ReadOnly    bool `json:"readOnlyHint"`
-				Destructive bool `json:"destructiveHint"`
-			} `json:"annotations"`
-		} `json:"tools"`
-	}
-	data, err := testdata.ReadFile("testdata/tools.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &listed); err != nil {
-		t.Fatal(err)
-	}
-	if len(listed.Tools) == 0 {
-		t.Fatal("testdata/tools.json lists no tools")
-	}
-	byTool := map[string]*command{}
-	for _, cmd := range commands() {
-		if cmd.Tool != "" {
-			byTool[cmd.Tool] = cmd
+	for _, copied := range catalog.Products() {
+		p := findProduct(copied.Slug)
+		if p == nil || p.tools == nil || p.tools.SHA256 != copied.SHA256 {
+			t.Fatalf("the tool file of %s is not this build's", copied.Slug)
 		}
-	}
-	for _, listedTool := range listed.Tools {
-		cmd := byTool[listedTool.Name]
-		if cmd == nil {
-			t.Errorf("tool %s has no command", listedTool.Name)
-			continue
-		}
-		delete(byTool, listedTool.Name)
-		if cmd.Name != strings.ReplaceAll(listedTool.Name, "_", "-") {
-			t.Errorf("tool %s is command %s", listedTool.Name, cmd.Name)
-		}
-		// Behind the control plane the token goes as a header, and no tool takes an apiKey.
-		if _, takesKey := listedTool.InputSchema.Properties["apiKey"]; !cmd.NeedsKey || takesKey {
-			t.Errorf("%s needs a token: %v, the tool takes an apiKey: %v", cmd.Name, cmd.NeedsKey, takesKey)
-		}
-		if cmd.ReadOnly != listedTool.Annotations.ReadOnly || cmd.Destructive != listedTool.Annotations.Destructive {
-			t.Errorf("%s is read-only %v and destructive %v; the tool says %+v", cmd.Name, cmd.ReadOnly, cmd.Destructive, listedTool.Annotations)
-		}
-		flags := map[string]flagSpec{}
-		for _, spec := range cmd.Flags {
-			if spec.Argument == "" {
+		for _, tool := range copied.Tools {
+			cmd := p.lookup(tool.Name)
+			if cmd == nil || cmd.Name != strings.ReplaceAll(tool.Name, "_", "-") || cmd.Tool != tool.Name {
+				t.Errorf("%s has no command for %s", p.Slug, tool.Name)
 				continue
 			}
-			flags[spec.Argument] = spec
-			property, known := listedTool.InputSchema.Properties[spec.Argument]
-			if !known {
-				t.Errorf("%s --%s sends %s, which %s does not take", cmd.Name, spec.Name, spec.Argument, listedTool.Name)
-				continue
+			if cmd.ReadOnly != tool.ReadOnly || cmd.Destructive != tool.Destructive {
+				t.Errorf("%s is read-only %v and destructive %v; the tool says %v and %v", cmd.Name, cmd.ReadOnly, cmd.Destructive, tool.ReadOnly, tool.Destructive)
 			}
-			// The flag sends the JSON type the argument is.
-			var declared struct {
-				Type any `json:"type"`
+			sent := map[string]flagSpec{}
+			for _, spec := range cmd.Flags {
+				if spec.Argument != "" {
+					sent[spec.Argument] = spec
+				}
 			}
-			_ = json.Unmarshal(property, &declared)
-			sends := map[kind][]string{kindString: {"string"}, kindInteger: {"integer"}, kindBool: {"boolean"}, kindJSON: {"array", "object"}}[spec.Kind]
-			if !typeAmong(declared.Type, sends) {
-				t.Errorf("%s --%s is a %s flag; %s's %s is %v", cmd.Name, spec.Name, spec.Kind, listedTool.Name, spec.Argument, declared.Type)
+			if len(sent) != len(tool.Arguments) {
+				t.Errorf("%s sends %d arguments; %s takes %d", cmd.Name, len(sent), tool.Name, len(tool.Arguments))
 			}
-		}
-		for property := range listedTool.InputSchema.Properties {
-			if _, ok := flags[property]; !ok && property != "apiKey" {
-				t.Errorf("%s has no flag for %s's argument %s", cmd.Name, listedTool.Name, property)
+			for _, argument := range tool.Arguments {
+				spec, ok := sent[argument.Name]
+				if !ok || spec.Required != argument.Required || string(spec.Kind) != argument.Type || spec.Name != argument.Flag {
+					t.Errorf("%s's flag for %s is %+v; the tool's argument is %+v", cmd.Name, argument.Name, spec, argument)
+				}
 			}
-		}
-		var required []string
-		for _, spec := range flags {
-			if spec.Required {
-				required = append(required, spec.Argument)
+			if cmd.Destructive != slices.ContainsFunc(cmd.Flags, func(spec flagSpec) bool { return spec.Name == "yes" }) {
+				t.Errorf("%s takes --yes only if it is destructive", cmd.Name)
 			}
 		}
-		sort.Strings(required)
-		want := append([]string{}, listedTool.InputSchema.Required...)
-		sort.Strings(want)
-		if !reflect.DeepEqual(required, want) && !(len(required) == 0 && len(want) == 0) {
-			t.Errorf("%s requires %v; %s requires %v", cmd.Name, required, listedTool.Name, want)
-		}
-	}
-	for name := range byTool {
-		t.Errorf("command for %s, which the service does not list", name)
 	}
 }
 
-// typeAmong says whether a JSON Schema type, one name or a list of them, includes one of names.
-func typeAmong(declared any, names []string) bool {
-	var types []any
-	switch value := declared.(type) {
-	case string:
-		types = []any{value}
-	case []any:
-		types = value
-	}
-	for _, t := range types {
-		for _, name := range names {
-			if t == name {
-				return true
+// TestEveryOverlayNamesWhatTheToolFileHas: what a product's overlay says of a tool is said of one its
+// tool file has, and a positional is one of that tool's arguments.
+func TestEveryOverlayNamesWhatTheToolFileHas(t *testing.T) {
+	t.Parallel()
+	for _, p := range products {
+		for name, extra := range p.overlay.tools {
+			tool, ok := p.tool(name)
+			if !ok {
+				t.Errorf("%s's overlay names %s, which its tool file does not have", p.Slug, name)
+				continue
+			}
+			if extra.positional != "" && !slices.ContainsFunc(tool.Arguments, func(a catalog.Argument) bool { return a.Name == extra.positional }) {
+				t.Errorf("%s's positional %s is not an argument of %s", p.Slug, extra.positional, name)
+			}
+			if !strings.HasPrefix(extra.example, "snaphop "+p.Slug+" "+tool.Command) {
+				t.Errorf("%s's example %q is not of `snaphop %s %s`", name, extra.example, p.Slug, tool.Command)
 			}
 		}
 	}
-	return false
+	// Maps' overlay covers every tool of its own, so nothing new comes without its example.
+	maps := mapsProduct()
+	if len(maps.overlay.tools) != len(maps.tools.Tools) {
+		t.Errorf("the Maps overlay has %d tools, its tool file %d", len(maps.overlay.tools), len(maps.tools.Tools))
+	}
+}
+
+// TestNoToolTakesAReservedName: a generated command never hides call, tools, guide or ping, and no
+// argument's flag is a global one.
+func TestNoToolTakesAReservedName(t *testing.T) {
+	t.Parallel()
+	reserved := map[string]bool{}
+	for _, cmd := range mapsProduct().commands()[len(mapsProduct().tools.Tools):] {
+		reserved[cmd.Name] = true
+	}
+	reserved["help"] = true
+	if len(reserved) != len(catalog.ReservedCommands) {
+		t.Fatalf("reserved commands %v, the generator's %v", reserved, catalog.ReservedCommands)
+	}
+	for _, name := range catalog.ReservedCommands {
+		if !reserved[name] {
+			t.Errorf("the generator reserves %s, which is no command of every product", name)
+		}
+	}
+	flags := []string{"help"}
+	for _, spec := range append(append([]flagSpec{}, globalFlags...), argsFlag, yesFlag) {
+		flags = append(flags, spec.Name)
+	}
+	slices.Sort(flags)
+	if !slices.Equal(flags, catalog.ReservedFlags) {
+		t.Errorf("reserved flags %v, the generator's %v", flags, catalog.ReservedFlags)
+	}
 }
 
 // TestCommandsCallTheirTools runs each tool's command and checks the one request it sends.
@@ -155,11 +146,9 @@ func TestCommandsCallTheirTools(t *testing.T) {
 		{"installation", []string{"get-installation"}, "get_installation", `{}`},
 		{"releases", []string{"list-releases", "m1"}, "list_releases", `{"id":"m1"}`},
 		{"activity page", []string{"list-activity", "--limit", "5", "--cursor", "YWN0aXZpdHk6"}, "list_activity", `{"cursor":"YWN0aXZpdHk6","limit":5}`},
-		{"releases page", []string{"list-releases", "m1", "--limit", "2", "--cursor", "cmVsZWFzZXM6Mg"}, "list_releases", `{"cursor":"cmVsZWFzZXM6Mg","id":"m1","limit":2}`},
 		{"rollback", []string{"rollback-map", "m1", "--release", "2"}, "rollback_map", `{"id":"m1","release":2}`},
 		{"rollback expecting a release", []string{"rollback-map", "--id", "m1", "--release", "1", "--expected-active", "3"},
 			"rollback_map", `{"expectedActive":3,"id":"m1","release":1}`},
-		{"activity", []string{"list-activity"}, "list_activity", `{}`},
 		{"withdraw", []string{"withdraw-map", "m1", "--yes"}, "withdraw_map", `{"id":"m1"}`},
 		{"call", []string{"call", "get-map", "--args", `{"id": "m1"}`}, "get_map", `{"id":"m1"}`},
 		{"a tool's own name", []string{"list_maps"}, "list_maps", `{}`},
@@ -169,48 +158,50 @@ func TestCommandsCallTheirTools(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, func(request) answer { return tool(map[string]any{"ok": true}) })
-			h := newHarness(t, s)
-			h.vars["SNAPHOP_TOKEN"] = "shk_env"
-			o := h.run(tc.args...)
-			if got := o.success(t); got["ok"] != true {
-				t.Fatalf("stdout = %s", o.stdout)
-			}
-			if o.stderr != "" {
-				t.Fatalf("stderr = %s", o.stderr)
+			s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"ok": true}) })
+			o := h.maps(tc.args...)
+			if got := o.success(t); got["ok"] != true || o.stderr != "" {
+				t.Fatalf("stdout %s, stderr %s", o.stdout, o.stderr)
 			}
 			r := s.only()
-			if r.Method != "tools/call" || r.Tool != tc.tool || r.Raw != tc.arguments {
-				t.Fatalf("sent %s %s %s, want %s %s", r.Method, r.Tool, r.Raw, tc.tool, tc.arguments)
-			}
-			if r.Auth != "Bearer shk_env" {
-				t.Fatalf("Authorization = %q", r.Auth)
+			if r.Method != "tools/call" || r.Tool != tc.tool || r.Raw != tc.arguments || r.Auth != "Bearer "+controlPlaneToken {
+				t.Fatalf("sent %s %s %s with %q, want %s %s", r.Method, r.Tool, r.Raw, r.Auth, tc.tool, tc.arguments)
 			}
 		})
 	}
 }
 
+// TestGlobalFlagsComeBeforeTheProduct too.
+func TestGlobalFlagsComeBeforeTheProduct(t *testing.T) {
+	t.Parallel()
+	s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
+	h.run("--pretty", "maps", "--timeout=5s", "list-maps").success(t)
+	if r := s.only(); r.Tool != "list_maps" {
+		t.Fatalf("sent %+v", r)
+	}
+	h.run("--frobnicate", "maps", "list-maps").failure(t, exitUsage, "INVALID_FLAG")
+	if p := h.run("maps", "--frobnicate", "list-maps").failure(t, exitUsage, "INVALID_FLAG"); !strings.Contains(p.Hint, "snaphop maps COMMAND") {
+		t.Fatalf("error %+v", p)
+	}
+}
+
 func TestOutputIsOneLineOrIndented(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "k"
-	if o := h.run("list-maps"); o.stdout != "{\"maps\":[]}\n" {
+	_, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
+	if o := h.maps("list-maps"); o.stdout != "{\"maps\":[]}\n" {
 		t.Fatalf("stdout = %q", o.stdout)
 	}
-	if o := h.run("list-maps", "--pretty"); o.stdout != "{\n  \"maps\": []\n}\n" {
+	if o := h.maps("list-maps", "--pretty"); o.stdout != "{\n  \"maps\": []\n}\n" {
 		t.Fatalf("stdout = %q", o.stdout)
 	}
 }
 
 func TestJSONArgumentsFromFilesAndStandardInput(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "k"
+	s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
 	h.stdin = strings.NewReader(`[{"position": [1, 2], "title": "From stdin"}]`)
 	path := h.file("view.json", `{"center": [1, 2], "zoom": 3}`)
-	h.run("create-map", "--name", "N", "--markers", "-", "--view", "@"+path).success(t)
+	h.maps("create-map", "--name", "N", "--markers", "-", "--view", "@"+path).success(t)
 	sent, _ := json.Marshal(s.only().Arguments)
 	if string(sent) != `{"markers":[{"position":[1,2],"title":"From stdin"}],"name":"N","view":{"center":[1,2],"zoom":3}}` {
 		t.Fatalf("sent %s", sent)
@@ -220,17 +211,15 @@ func TestJSONArgumentsFromFilesAndStandardInput(t *testing.T) {
 // TestFilesAndStandardInputAreArguments: a file given after @, or as standard input, is read.
 func TestFilesAndStandardInputAreArguments(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "k"
+	s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
 	file, err := os.Open(h.file("args.json", `{"limit": 2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
 	h.stdin = file
-	h.run("list-maps", "--args", "-").success(t)
-	h.run("list-maps", "--args", "@args.json").success(t)
+	h.maps("list-maps", "--args", "-").success(t)
+	h.maps("list-maps", "--args", "@args.json").success(t)
 	for _, r := range s.received() {
 		if r.Arguments["limit"] != 2.0 {
 			t.Fatalf("requests = %+v", s.received())
@@ -248,46 +237,51 @@ func TestLocalRefusalsSendNothing(t *testing.T) {
 		stdin io.Reader
 	}{
 		{"unknown command", []string{"frobnicate"}, exitUsage, "UNKNOWN_COMMAND", nil},
-		{"unknown flag", []string{"list-maps", "--frobnicate"}, exitUsage, "INVALID_FLAG", nil},
-		{"argument to a command without one", []string{"list-maps", "extra"}, exitUsage, "UNEXPECTED_ARGUMENT", nil},
-		{"two ids", []string{"get-map", "m1", "m2"}, exitUsage, "UNEXPECTED_ARGUMENT", nil},
-		{"missing id", []string{"get-map"}, exitUsage, "MISSING_ARGUMENT", nil},
-		{"missing name", []string{"create-map"}, exitUsage, "MISSING_ARGUMENT", nil},
-		{"missing tool", []string{"call"}, exitUsage, "MISSING_ARGUMENT", nil},
-		{"args not an object", []string{"call", "list_maps", "--args", "[1]"}, exitUsage, "INVALID_JSON", nil},
-		{"args not json", []string{"list-maps", "--args", "{"}, exitUsage, "INVALID_JSON", nil},
-		{"two json values", []string{"create-map", "--name", "N", "--markers", "[] []"}, exitUsage, "INVALID_JSON", nil},
-		{"markers not json", []string{"create-map", "--name", "N", "--markers", "[{"}, exitUsage, "INVALID_JSON", nil},
-		{"missing file", []string{"create-map", "--name", "N", "--markers", "@/no/such/file.json"}, exitUsage, "INPUT_UNREADABLE", nil},
-		{"file is a directory", []string{"create-map", "--name", "N", "--markers", "@."}, exitUsage, "INPUT_UNREADABLE", nil},
-		{"stdin too large", []string{"create-map", "--name", "N", "--markers", "-"}, exitUsage, "INPUT_TOO_LARGE", strings.NewReader(strings.Repeat(" ", maxInputBytes+1))},
-		{"stdin twice", []string{"create-map", "--name", "N", "--markers", "-", "--view", "-"}, exitUsage, "INVALID_FLAG", strings.NewReader("[]")},
-		{"stdin unreadable", []string{"create-map", "--name", "N", "--markers", "-"}, exitFailure, "INPUT_UNREADABLE", failingReader{}},
-		{"withdraw unconfirmed", []string{"withdraw-map", "m1"}, exitUsage, "CONFIRMATION_REQUIRED", nil},
-		{"release not a number", []string{"rollback-map", "m1", "--release", "two"}, exitUsage, "INVALID_FLAG", nil},
-		{"limit not a number", []string{"list-maps", "--limit", "ten"}, exitUsage, "INVALID_FLAG", nil},
-		{"release missing", []string{"rollback-map", "m1"}, exitUsage, "MISSING_ARGUMENT", nil},
-		{"withdraw unconfirmed by call", []string{"call", "withdraw_map", "--args", `{"id": "m1"}`}, exitUsage, "CONFIRMATION_REQUIRED", nil},
-		{"an apiKey argument", []string{"call", "list_maps", "--args", `{"apiKey": "sh_agent_x"}`}, exitUsage, "API_KEY_ARGUMENT", nil},
-		{"Maps own host", []string{"list-maps", "--url", "https://maps.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
-		{"not a url", []string{"list-maps", "--url", "http://[::1"}, exitUsage, "INVALID_URL", nil},
-		{"no host", []string{"list-maps", "--url", "https://"}, exitUsage, "INVALID_URL", nil},
-		{"port with no host", []string{"list-maps", "--url", "https://:443"}, exitUsage, "INVALID_URL", nil},
-		{"not http", []string{"list-maps", "--url", "ftp://maps.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
-		{"credentials in url", []string{"list-maps", "--url", "https://user:pw@maps.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
-		{"query in url", []string{"list-maps", "--url", "https://maps.snaphop.ai/?x=1"}, exitUsage, "INVALID_URL", nil},
-		{"fragment in url", []string{"list-maps", "--url", "https://maps.snaphop.ai/#x"}, exitUsage, "INVALID_URL", nil},
-		{"plain http elsewhere", []string{"list-maps", "--url", "http://maps.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
-		{"bad timeout", []string{"list-maps", "--timeout", "soon"}, exitUsage, "INVALID_FLAG", nil},
-		{"negative timeout", []string{"list-maps", "--timeout", "-1s"}, exitUsage, "INVALID_FLAG", nil},
-		{"no key", []string{"list-maps"}, exitUsage, "API_KEY_REQUIRED", nil},
+		{"unknown product command", []string{"maps", "frobnicate"}, exitUsage, "UNKNOWN_COMMAND", nil},
+		{"unknown flag", []string{"maps", "list-maps", "--frobnicate"}, exitUsage, "INVALID_FLAG", nil},
+		{"argument to a command without one", []string{"maps", "list-maps", "extra"}, exitUsage, "UNEXPECTED_ARGUMENT", nil},
+		{"two ids", []string{"maps", "get-map", "m1", "m2"}, exitUsage, "UNEXPECTED_ARGUMENT", nil},
+		{"missing id", []string{"maps", "get-map"}, exitUsage, "MISSING_ARGUMENT", nil},
+		{"missing name", []string{"maps", "create-map"}, exitUsage, "MISSING_ARGUMENT", nil},
+		{"missing tool", []string{"maps", "call"}, exitUsage, "MISSING_ARGUMENT", nil},
+		{"args not an object", []string{"maps", "call", "list_maps", "--args", "[1]"}, exitUsage, "INVALID_JSON", nil},
+		{"args not json", []string{"maps", "list-maps", "--args", "{"}, exitUsage, "INVALID_JSON", nil},
+		{"two json values", []string{"maps", "create-map", "--name", "N", "--markers", "[] []"}, exitUsage, "INVALID_JSON", nil},
+		{"markers not json", []string{"maps", "create-map", "--name", "N", "--markers", "[{"}, exitUsage, "INVALID_JSON", nil},
+		{"missing file", []string{"maps", "create-map", "--name", "N", "--markers", "@/no/such/file.json"}, exitUsage, "INPUT_UNREADABLE", nil},
+		{"file is a directory", []string{"maps", "create-map", "--name", "N", "--markers", "@."}, exitUsage, "INPUT_UNREADABLE", nil},
+		{"stdin too large", []string{"maps", "create-map", "--name", "N", "--markers", "-"}, exitUsage, "INPUT_TOO_LARGE", strings.NewReader(strings.Repeat(" ", maxInputBytes+1))},
+		{"stdin twice", []string{"maps", "create-map", "--name", "N", "--markers", "-", "--view", "-"}, exitUsage, "INVALID_FLAG", strings.NewReader("[]")},
+		{"stdin unreadable", []string{"maps", "create-map", "--name", "N", "--markers", "-"}, exitFailure, "INPUT_UNREADABLE", failingReader{}},
+		{"withdraw unconfirmed", []string{"maps", "withdraw-map", "m1"}, exitUsage, "CONFIRMATION_REQUIRED", nil},
+		{"release not a number", []string{"maps", "rollback-map", "m1", "--release", "two"}, exitUsage, "INVALID_FLAG", nil},
+		{"limit not a number", []string{"maps", "list-maps", "--limit", "ten"}, exitUsage, "INVALID_FLAG", nil},
+		{"release missing", []string{"maps", "rollback-map", "m1"}, exitUsage, "MISSING_ARGUMENT", nil},
+		{"withdraw unconfirmed by call", []string{"maps", "call", "withdraw_map", "--args", `{"id": "m1"}`}, exitUsage, "CONFIRMATION_REQUIRED", nil},
+		{"an apiKey argument", []string{"maps", "call", "list_maps", "--args", `{"apiKey": "sh_agent_x"}`}, exitUsage, "API_KEY_ARGUMENT", nil},
+		{"Maps own host", []string{"maps", "list-maps", "--url", "https://maps.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
+		{"not a url", []string{"maps", "list-maps", "--url", "http://[::1"}, exitUsage, "INVALID_URL", nil},
+		{"no host", []string{"maps", "list-maps", "--url", "https://"}, exitUsage, "INVALID_URL", nil},
+		{"not http", []string{"maps", "list-maps", "--url", "ftp://mcp.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
+		{"credentials in url", []string{"maps", "list-maps", "--url", "https://user:pw@mcp.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
+		{"query in url", []string{"maps", "list-maps", "--url", "https://mcp.snaphop.ai/?x=1"}, exitUsage, "INVALID_URL", nil},
+		{"fragment in url", []string{"maps", "list-maps", "--url", "https://mcp.snaphop.ai/#x"}, exitUsage, "INVALID_URL", nil},
+		{"plain http elsewhere", []string{"maps", "list-maps", "--url", "http://mcp.snaphop.ai"}, exitUsage, "INVALID_URL", nil},
+		{"bad timeout", []string{"maps", "list-maps", "--timeout", "soon"}, exitUsage, "INVALID_FLAG", nil},
+		{"negative timeout", []string{"maps", "list-maps", "--timeout", "-1s"}, exitUsage, "INVALID_FLAG", nil},
 		{"help for nothing", []string{"help", "frobnicate"}, exitUsage, "UNKNOWN_COMMAND", nil},
+		{"help for a product's nothing", []string{"help", "maps", "frobnicate"}, exitUsage, "UNKNOWN_COMMAND", nil},
+		{"a switch's value", []string{"maps", "update-map", "--id", "m1", "--publish", "false"}, exitUsage, "INVALID_FLAG", nil},
+		{"the id twice", []string{"maps", "withdraw-map", "--id", "keep-me", "--yes", "other"}, exitUsage, "CONFLICTING_ARGUMENT", nil},
+		{"a stray bracket", []string{"maps", "create-map", "--name", "N", "--markers", `[{"position": [1, 2]}]]`}, exitUsage, "INVALID_JSON", nil},
+		{"apiKey null", []string{"maps", "list-maps", "--args", `{"apiKey": null}`}, exitUsage, "API_KEY_ARGUMENT", nil},
+		{"a command flag before the command", []string{"--name", "N", "maps", "create-map"}, exitUsage, "INVALID_FLAG", nil},
+		{"a mistyped flag and no command", []string{"--verison"}, exitUsage, "INVALID_FLAG", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, never(t))
-			h := newHarness(t, s)
+			_, h := mapsHarness(t, never(t))
 			if tc.stdin != nil {
 				h.stdin = tc.stdin
 			}
@@ -302,22 +296,40 @@ func TestLocalRefusalsSendNothing(t *testing.T) {
 func TestServiceAddresses(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
-		"HTTPS://Maps.SnapHop.AI/":     "https://maps.snaphop.ai",
-		"https://maps.snaphop.ai":      "https://maps.snaphop.ai",
-		"https://example.com/maps/":    "https://example.com/maps",
-		"http://localhost:8080":        "http://localhost:8080",
-		"http://LOCALHOST:8080":        "http://localhost:8080",
-		"http://127.0.0.1:8080/":       "http://127.0.0.1:8080",
-		"http://[::1]:8080":            "http://[::1]:8080",
-		"https://maps.snaphop.ai:443":  "https://maps.snaphop.ai",
-		"https://Maps.SnapHop.ai:443/": "https://maps.snaphop.ai",
-		"http://[::1]:80":              "http://[::1]",
-		"https://example.com:8443":     "https://example.com:8443",
-		"http://localhost:443":         "http://localhost:443",
+		"HTTPS://MCP.SnapHop.AI/":     "https://mcp.snaphop.ai",
+		"https://mcp.snaphop.ai/maps": "https://mcp.snaphop.ai/maps",
+		"https://example.com/maps/":   "https://example.com/maps",
+		"http://localhost:8080":       "http://localhost:8080",
+		"http://LOCALHOST:8080":       "http://localhost:8080",
+		"http://127.0.0.1:8080/":      "http://127.0.0.1:8080",
+		"http://[::1]:8080":           "http://[::1]:8080",
+		"https://mcp.snaphop.ai:443":  "https://mcp.snaphop.ai",
+		"http://[::1]:80":             "http://[::1]",
+		"https://example.com:8443":    "https://example.com:8443",
+		"http://localhost:443":        "http://localhost:443",
 	}
 	for raw, want := range cases {
 		if got, err := serviceURL(raw, "--url"); err != nil || got != want {
 			t.Errorf("serviceURL(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+}
+
+// TestAnAddressNamesTheProductsServer: one with a path is the server; a bare one is a control plane's
+// MCP host, or for maps a Maps plane, whose server is at /mcp.
+func TestAnAddressNamesTheProductsServer(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ product, raw, want string }{
+		{"maps", "https://mcp.snaphop.ai/maps", "https://mcp.snaphop.ai/maps"},
+		{"maps", "http://localhost:8084", "http://localhost:8084/mcp"},
+		{"maps", "http://localhost:8084/mcp/", "http://localhost:8084/mcp"},
+		{"sign", "http://localhost:8090", "http://localhost:8090/sign"},
+		{"jobrobot", "https://example.com/jr", "https://example.com/jr"},
+	}
+	for _, tc := range cases {
+		inv := &invocation{product: findProduct(tc.product)}
+		if got, problem := inv.address(tc.raw, "--url"); problem != nil || got != tc.want {
+			t.Errorf("%s at %q = %q, %v; want %q", tc.product, tc.raw, got, problem, tc.want)
 		}
 	}
 }
@@ -341,14 +353,14 @@ func TestTheServiceRefusal(t *testing.T) {
 		{"a code that is not a string", refusal(map[string]any{"error": map[string]any{"code": 5}}), "REFUSED", "", `"detail":{"error":{"code":5}}`},
 		{"no error object", refusal(map[string]any{"why": "unknown"}), "REFUSED", "", `"detail":{"why":"unknown"}`},
 		{"words alone", result(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "Bad id"}}}), "REFUSED", "", `"detail":"Bad id"`},
+		{"invalid arguments", refusal(map[string]any{"error": map[string]any{"code": "INVALID_ARGUMENTS", "message": "No"}}), "INVALID_ARGUMENTS", "snaphop maps tools", ""},
+		{"only a person", refusal(map[string]any{"error": map[string]any{"code": "PERSON_REQUIRED", "message": "Only a person may"}}), "PERSON_REQUIRED", DashboardURL, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, func(request) answer { return tc.answer })
-			h := newHarness(t, s)
-			h.vars["SNAPHOP_TOKEN"] = "k"
-			o := h.run("create-map", "--name", "N")
+			_, h := mapsHarness(t, func(request) answer { return tc.answer })
+			o := h.maps("create-map", "--name", "N")
 			p := o.failure(t, exitRefused, tc.code)
 			if (p.Hint == "") != (tc.hint == "") || !strings.Contains(p.Hint, tc.hint) {
 				t.Fatalf("hint = %q, want %q", p.Hint, tc.hint)
@@ -360,22 +372,41 @@ func TestTheServiceRefusal(t *testing.T) {
 	}
 }
 
+// TestAnUnknownToolSaysWhatToDo: a tool this build has a command for, which the product no longer
+// serves, means this build is out of date; one it does not know is the product's to list.
+func TestAnUnknownToolSaysWhatToDo(t *testing.T) {
+	t.Parallel()
+	_, h := mapsHarness(t, func(request) answer {
+		return refusal(map[string]any{"error": map[string]any{"code": "UNKNOWN_TOOL", "message": "There is no tool named that"}})
+	})
+	if p := h.maps("list-maps").failure(t, exitRefused, "UNKNOWN_TOOL"); !strings.Contains(p.Hint, "Update snaphop") {
+		t.Fatalf("error %+v", p)
+	}
+	if p := h.maps("call", "list_members").failure(t, exitRefused, "UNKNOWN_TOOL"); !strings.Contains(p.Hint, DashboardURL) || strings.Contains(p.Hint, "Update") {
+		t.Fatalf("error %+v", p)
+	}
+}
+
 func TestARefusedPublicationKeepsTheDraft(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(r request) answer {
-		if r.Tool == "list_maps" {
+	_, h := mapsHarness(t, func(r request) answer {
+		switch r.Tool {
+		case "list_maps":
 			return tool(map[string]any{"maps": []any{}, "publicationError": nil})
+		case "get_map":
+			return tool([]any{"not an object"})
 		}
 		return tool(map[string]any{"id": "m1", "published": nil, "publicationError": map[string]any{"code": "TOO_MANY_REQUESTS", "message": "Slow down"}})
 	})
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "k"
-	o := h.run("update-map", "m1", "--name", "N")
+	o := h.maps("update-map", "m1", "--name", "N")
 	p := o.failure(t, exitUnpublished, "PUBLICATION_REFUSED")
 	if decode(t, o.stdout)["id"] != "m1" || !strings.Contains(p.Hint, "publish-map m1") || !strings.Contains(string(p.Detail), "TOO_MANY_REQUESTS") {
 		t.Fatalf("stdout %s, error %+v", o.stdout, p)
 	}
-	h.run("list-maps").success(t)
+	h.maps("list-maps").success(t)
+	if o := h.maps("get-map", "m1"); o.code != exitOK {
+		t.Fatalf("exit %d", o.code)
+	}
 }
 
 func TestFailedExchangesSayWhetherToRepeat(t *testing.T) {
@@ -394,19 +425,16 @@ func TestFailedExchangesSayWhetherToRepeat(t *testing.T) {
 		{"edge challenge", answer{status: 403, header: http.Header{"Cf-Mitigated": {"challenge"}}}, []string{"list-maps"}, "EDGE_CHALLENGE", true, "will not help"},
 		{"rate limited", answer{status: 429, header: http.Header{"Retry-After": {"30"}}}, []string{"list-maps"}, "HTTP_429", true, "after the 30"},
 		{"rate limited without a time", answer{status: 429}, []string{"list-maps"}, "HTTP_429", true, "try again later."},
-		{"not the service", answer{status: 404, body: "no"}, []string{"list-maps"}, "HTTP_404", true, "--url"},
-		{"not json-rpc", answer{status: 200, body: "<html>"}, []string{"tools"}, "INVALID_RESPONSE", false, "--url"},
-		// The tool ran, but its answer cannot be read: repeating it could create a second map.
+		{"not the service", answer{status: 404, body: "no"}, []string{"list-maps"}, "HTTP_404", true, "MCP server"},
+		{"not json-rpc", answer{status: 200, body: "<html>"}, []string{"tools"}, "INVALID_RESPONSE", false, "can read"},
 		{"create answered unreadably", result(map[string]any{"content": []any{map[string]any{"type": "text", "text": "Created"}}}),
 			[]string{"create-map", "--name", "N"}, "INVALID_RESPONSE", false, "list-maps"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, func(request) answer { return tc.answer })
-			h := newHarness(t, s)
-			h.vars["SNAPHOP_TOKEN"] = "k"
-			p := h.run(tc.args...).failure(t, exitTransport, tc.code)
+			_, h := mapsHarness(t, func(request) answer { return tc.answer })
+			p := h.maps(tc.args...).failure(t, exitTransport, tc.code)
 			if p.OutcomeKnown == nil || *p.OutcomeKnown != tc.known || !strings.Contains(p.Hint, tc.hint) {
 				t.Fatalf("error = %+v", p)
 			}
@@ -417,11 +445,9 @@ func TestFailedExchangesSayWhetherToRepeat(t *testing.T) {
 func TestATimeoutIsReported(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	s := newService(t, func(request) answer { <-release; return answer{status: 200} })
+	_, h := mapsHarness(t, func(request) answer { <-release; return answer{status: 200} })
 	defer close(release)
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "k"
-	p := h.run("create-map", "--name", "N", "--timeout", "50ms").failure(t, exitTransport, "TIMEOUT")
+	p := h.maps("create-map", "--name", "N", "--timeout", "50ms").failure(t, exitTransport, "TIMEOUT")
 	if !strings.Contains(p.Hint, "list-maps") {
 		t.Fatalf("hint = %q", p.Hint)
 	}
@@ -430,28 +456,23 @@ func TestATimeoutIsReported(t *testing.T) {
 func TestRedirectsAreNotFollowed(t *testing.T) {
 	t.Parallel()
 	target := newService(t, never(t))
-	s := newService(t, func(request) answer {
+	_, h := mapsHarness(t, func(request) answer {
 		return answer{status: http.StatusTemporaryRedirect, header: http.Header{"Location": {target.server.URL + "/mcp"}}}
 	})
-	h := newHarness(t, s)
-	// Run's own client is the one that must refuse redirects. Its single request
-	// opens a new connection, so another test closing idle connections cannot break it.
+	// Run's own client is the one that must refuse redirects.
 	h.http = nil
-	h.vars["SNAPHOP_TOKEN"] = "k"
-	h.run("list-maps").failure(t, exitTransport, "HTTP_307")
+	h.maps("list-maps").failure(t, exitTransport, "HTTP_307")
 }
 
 // TestLocalhostIsDialledAtALoopbackAddress: Run's own client reaches a plane on localhost at
 // 127.0.0.1 or ::1, whatever a hosts file or resolver would answer for the name.
 func TestLocalhostIsDialledAtALoopbackAddress(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
-	h := newHarness(t, s)
+	s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
 	h.http = nil
 	h.vars["SNAPHOP_MAPS_URL"] = strings.Replace(s.server.URL, "127.0.0.1", "LocalHost", 1)
-	h.vars["SNAPHOP_TOKEN"] = "k"
-	h.run("list-maps").success(t)
-	if r := s.only(); r.Auth != "Bearer k" {
+	h.maps("list-maps").success(t)
+	if r := s.only(); r.Auth != "Bearer "+controlPlaneToken {
 		t.Fatalf("request = %+v", r)
 	}
 }
@@ -468,7 +489,7 @@ func TestDialLocalhost(t *testing.T) {
 		"localhost":          {"localhost:8084", nil, []string{"127.0.0.1:8084"}, nil},
 		"localhost on ::1":   {"LOCALHOST:8084", map[string]bool{"127.0.0.1:8084": true}, []string{"127.0.0.1:8084", "[::1]:8084"}, nil},
 		"localhost nowhere":  {"localhost:8084", map[string]bool{"127.0.0.1:8084": true, "[::1]:8084": true}, []string{"127.0.0.1:8084", "[::1]:8084"}, refused},
-		"another host":       {"maps.snaphop.ai:443", nil, []string{"maps.snaphop.ai:443"}, nil},
+		"another host":       {"mcp.snaphop.ai:443", nil, []string{"mcp.snaphop.ai:443"}, nil},
 		"a subdomain":        {"localhost.example:80", nil, []string{"localhost.example:80"}, nil},
 		"an address unsplit": {"localhost", nil, []string{"localhost"}, nil},
 	}
@@ -495,7 +516,7 @@ func TestDialLocalhost(t *testing.T) {
 
 func TestRPCCommands(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(r request) answer {
+	s, h := mapsHarness(t, func(r request) answer {
 		switch r.Method {
 		case "initialize":
 			return result(map[string]any{"protocolVersion": r.Params["protocolVersion"], "instructions": "SnapHop Maps publishes", "client": r.Params["clientInfo"]})
@@ -505,52 +526,66 @@ func TestRPCCommands(t *testing.T) {
 			return result(map[string]any{})
 		}
 	})
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_MAPS_API_KEY"] = "never sent"
-	guide := h.run("guide").success(t)
+	guide := h.maps("guide").success(t)
 	if guide["protocolVersion"] != "2025-06-18" || guide["instructions"] != "SnapHop Maps publishes" ||
-		guide["client"].(map[string]any)["version"] != "1.2.3" {
+		guide["client"].(map[string]any)["version"] != "1.2.3" || guide["client"].(map[string]any)["name"] != "snaphop-cli" {
 		t.Fatalf("guide = %v", guide)
 	}
-	if tools := h.run("tools").success(t); len(tools["tools"].([]any)) != 1 {
+	if tools := h.maps("tools").success(t); len(tools["tools"].([]any)) != 1 {
 		t.Fatalf("tools = %v", tools)
 	}
-	if ping := h.run("ping"); ping.stdout != "{}\n" {
+	if ping := h.maps("ping"); ping.stdout != "{}\n" {
 		t.Fatalf("ping = %+v", ping)
 	}
 	for _, r := range s.received() {
-		if r.Auth != "" {
-			t.Fatalf("%s sent a key", r.Method)
+		if r.Auth != "Bearer "+controlPlaneToken {
+			t.Fatalf("%s sent %q", r.Method, r.Auth)
 		}
 	}
+	// Without a credential for the address they send none; a credential that is wrong stops them.
+	delete(h.vars, "SNAPHOP_TOKEN")
+	h.maps("ping").success(t)
+	if r := s.received()[3]; r.Auth != "" {
+		t.Fatalf("ping sent %q", r.Auth)
+	}
+	h.vars["SNAPHOP_TOKEN"] = "not a token"
+	h.maps("ping").failure(t, exitUsage, "INVALID_TOKEN")
 }
 
-func TestKeySources(t *testing.T) {
+// TestJobRobotAndSignHaveTheirTools: a product without a copied tool file has tools, call, guide and
+// ping, at its own path on the control plane.
+func TestJobRobotAndSignHaveTheirTools(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name  string
-		flag  string
-		token string
-		send  string
-	}{
-		{name: "flag first", flag: "sh_flag_token", token: "sh_env_token", send: "Bearer sh_flag_token"},
-		{name: "token next", token: "sh_env_token", send: "Bearer sh_env_token"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, slug := range []string{"jobrobot", "sign"} {
+		t.Run(slug, func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
-			h := newHarness(t, s)
-			h.vars["SNAPHOP_TOKEN"] = tc.token
-			// An old SnapHop Maps API key is no longer read.
-			h.vars["SNAPHOP_MAPS_API_KEY"] = "sh_agent_legacy"
-			args := []string{"list-maps"}
-			if tc.flag != "" {
-				args = append(args, "--api-key", tc.flag)
+			s := newServiceAt(t, "/"+slug, func(r request) answer {
+				if r.Method == "tools/call" {
+					return tool(map[string]any{"called": r.Tool})
+				}
+				return result(map[string]any{"tools": []any{}})
+			})
+			h := newHarness(t, nil).plane(s)
+			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
+			h.run(slug, "tools").success(t)
+			h.run(slug, "ping").success(t)
+			h.run(slug, "guide").success(t)
+			if out := h.run(slug, "call", "list_jobs", "--args", `{"limit": 1}`).success(t); out["called"] != "list_jobs" {
+				t.Fatalf("call = %v", out)
 			}
-			h.run(args...).success(t)
-			if r := s.only(); r.Auth != tc.send || r.Arguments["apiKey"] != nil {
-				t.Fatalf("Authorization %q, arguments %v", r.Auth, r.Arguments)
+			for _, r := range s.received() {
+				if r.Path != "/"+slug || r.Auth != "Bearer "+controlPlaneToken {
+					t.Fatalf("request %+v", r)
+				}
+			}
+			// An apiKey is the product's to refuse, as no flag of theirs ever took one.
+			h.run(slug, "call", "x", "--args", `{"apiKey": "k"}`).success(t)
+			// A call to a tool this build does not know needs no --yes, and the product decides.
+			h.run(slug, "call", "delete_everything").success(t)
+			// A lost answer is not called safe to repeat.
+			h.stdout = failingWriter{}
+			if p := h.run(slug, "call", "x").failure(t, exitUnwritten, "OUTPUT_FAILED"); !strings.Contains(p.Hint, "may have been carried out") {
+				t.Fatalf("error %+v", p)
 			}
 		})
 	}
@@ -558,124 +593,20 @@ func TestKeySources(t *testing.T) {
 
 func TestAFileTooLargeIsRefused(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, newService(t, never(t)))
-	h.vars["SNAPHOP_TOKEN"] = "shk_env"
+	_, h := mapsHarness(t, never(t))
 	h.file("markers.json", "[]"+strings.Repeat(" ", maxInputBytes))
-	if p := h.run("create-map", "--name", "N", "--markers", "@markers.json").failure(t, exitUsage, "INPUT_TOO_LARGE"); !strings.Contains(p.Message, "markers.json") {
+	if p := h.maps("create-map", "--name", "N", "--markers", "@markers.json").failure(t, exitUsage, "INPUT_TOO_LARGE"); !strings.Contains(p.Message, "markers.json") {
 		t.Fatalf("error = %+v", p)
 	}
 }
 
 func TestAFileIsReadFromTheWorkingDirectory(t *testing.T) {
 	t.Parallel()
-	s := newService(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_TOKEN"] = "shk_env"
+	s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
 	h.file("markers.json", `[{"position": [1, 2], "title": "From a file"}]`)
-	h.run("create-map", "--name", "N", "--markers", "@markers.json").success(t)
+	h.maps("create-map", "--name", "N", "--markers", "@markers.json").success(t)
 	if sent, _ := json.Marshal(s.only().Arguments["markers"]); string(sent) != `[{"position":[1,2],"title":"From a file"}]` {
 		t.Fatalf("sent %s", sent)
-	}
-}
-
-// TestNoErrorEchoesAKey covers the ways a token could reach standard error: a mistyped flag that makes
-// it the command's name, a stray argument, and an error body that repeats the request's header, whole
-// or cut short.
-func TestNoErrorEchoesAKey(t *testing.T) {
-	t.Parallel()
-	echo := func(r request) answer {
-		return answer{status: 502, body: `{"debug": {"authorization": "` + r.Auth + `", "arguments": ` + r.Raw + `}}`}
-	}
-	// A secret of an old SnapHop Maps key's shape, which no flag or variable of the run holds.
-	unknown := "sh_agent_" + strings.Repeat("Q", 43)
-	cases := []struct {
-		name     string
-		respond  func(request) answer
-		token    string
-		legacy   string
-		args     []string
-		exit     int
-		code     string
-		redacted bool
-	}{
-		{"a mistyped flag", nil, "shk_environment_key", "", []string{"--apikey", "shk_environment_key", "list-maps"}, exitUsage, "INVALID_FLAG", false},
-		{"a mistyped flag with an unknown key", nil, "", "", []string{"--apikey=" + unknown, "list-maps"}, exitUsage, "INVALID_FLAG", false},
-		{"an unknown key as the command", nil, "", "", []string{unknown}, exitUsage, "UNKNOWN_COMMAND", true},
-		{"a flag key as the command", nil, "", "", []string{"--api-key", "shk_flag_key", "shk_flag_key"}, exitUsage, "UNKNOWN_COMMAND", true},
-		{"a flag=key as the command", nil, "", "", []string{"--api-key=shk_flag_key", "shk_flag_key"}, exitUsage, "UNKNOWN_COMMAND", true},
-		{"a stray argument", nil, "", "", []string{"list-maps", "shk_flag_key", "--api-key", "shk_flag_key"}, exitUsage, "UNEXPECTED_ARGUMENT", true},
-		{"an unknown key as a stray argument", nil, "", "", []string{"list-maps", unknown}, exitUsage, "UNEXPECTED_ARGUMENT", true},
-		{"a header echoed back", echo, "shk_token_key", "", []string{"list-maps"}, exitTransport, "HTTP_502", true},
-		{"an argument key is refused unsent", nil, "shk_token_key", "", []string{"get-map", "shk_argument_key", "--id", "other", "--args", `{"apiKey": "shk_argument_key"}`}, exitUsage, "API_KEY_ARGUMENT", false},
-		{"an old key echoed when a token is sent", func(request) answer { return answer{status: 502, body: "shk_legacy_key"} }, "shk_token_key", "shk_legacy_key", []string{"list-maps"}, exitTransport, "HTTP_502", true},
-		{"a JSON-escaped key where the body is cut", func(request) answer {
-			return answer{status: 502, body: strings.Repeat("x", 180) + ` shk_quote\"key_end`}
-		}, `shk_quote"key_end`, "", []string{"list-maps"}, exitTransport, "HTTP_502", true},
-		{"a body after a warning", func(request) answer { return answer{status: 404, body: "shk_flag_key"} }, "", "", []string{"list-maps", "--api-key", "shk_flag_key"}, exitTransport, "HTTP_404", true},
-		{"a key where the body is cut", func(r request) answer {
-			return answer{status: 502, body: strings.Repeat("x", 180) + " " + strings.TrimPrefix(r.Auth, "Bearer ")}
-		}, "shk_token_key_" + strings.Repeat("K", 40), "", []string{"list-maps"}, exitTransport, "HTTP_502", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			respond := tc.respond
-			if respond == nil {
-				respond = never(t)
-			}
-			h := newHarness(t, newService(t, respond))
-			h.vars["SNAPHOP_TOKEN"], h.vars["SNAPHOP_MAPS_API_KEY"] = tc.token, tc.legacy
-			o := h.run(tc.args...)
-			o.failure(t, tc.exit, tc.code)
-			if strings.Contains(o.stderr, "shk_") || strings.Contains(o.stderr, "sh_agent_") || strings.Contains(o.stderr, "QQQQ") ||
-				strings.Contains(o.stderr, "[REDACTED]") != tc.redacted {
-				t.Fatalf("stderr = %s", o.stderr)
-			}
-		})
-	}
-}
-
-func TestAShortValueIsNotTakenForAKey(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, newService(t, func(request) answer { return answer{status: 404, body: "Check the key"} }))
-	h.vars["SNAPHOP_TOKEN"] = "key"
-	if p := h.run("list-maps").failure(t, exitTransport, "HTTP_404"); !strings.Contains(p.Message, "Check the key") {
-		t.Fatalf("error = %+v", p)
-	}
-}
-
-// TestCommandLinesThatWouldSendTheWrongThing are mistakes that once sent something other than what was
-// meant: a switch given its value after a space, an id given twice, a JSON value with more after it,
-// and apiKey given among the arguments, which no tool takes.
-func TestCommandLinesThatWouldSendTheWrongThing(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		args []string
-		code string
-		says string
-	}{
-		{"a switch's value after a space", []string{"update-map", "--id", "m1", "--name", "X", "--publish", "false"}, "INVALID_FLAG", "--publish=false"},
-		{"a switch's value after the id", []string{"update-map", "m1", "--publish", "FALSE"}, "INVALID_FLAG", "--publish=false"},
-		{"a confirmation's value", []string{"withdraw-map", "m1", "--yes", "true"}, "INVALID_FLAG", "--yes=true"},
-		{"the id twice", []string{"withdraw-map", "--id", "keep-me", "--yes", "other"}, "CONFLICTING_ARGUMENT", `"keep-me"`},
-		{"a stray bracket", []string{"create-map", "--name", "N", "--markers", `[{"position": [1, 2], "title": "T"}]]`}, "INVALID_JSON", "more follows"},
-		{"a stray brace", []string{"call", "list_maps", "--args", `{"style": "dark"}}`}, "INVALID_JSON", "more follows"},
-		{"apiKey null", []string{"list-maps", "--args", `{"apiKey": null}`}, "API_KEY_ARGUMENT", "apiKey"},
-		{"apiKey empty", []string{"list-maps", "--args", `{"apiKey": ""}`}, "API_KEY_ARGUMENT", "apiKey"},
-		{"a command flag before the command", []string{"--name", "N", "create-map"}, "INVALID_FLAG", "--name is not a flag"},
-		{"a mistyped flag and no command", []string{"--verison"}, "INVALID_FLAG", "--verison is not a flag"},
-		{"an unknown flag and no command", []string{"--pretty", "--json=1"}, "INVALID_FLAG", "--json is not a flag"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t, newService(t, never(t)))
-			h.vars["SNAPHOP_TOKEN"] = "shk_env"
-			if p := h.run(tc.args...).failure(t, exitUsage, tc.code); !strings.Contains(p.Message+p.Hint, tc.says) {
-				t.Fatalf("error = %+v, want %q", p, tc.says)
-			}
-		})
 	}
 }
 
@@ -695,23 +626,20 @@ func TestLinesThatMeanWhatTheySay(t *testing.T) {
 		// A value that is a switch's name is a value, not that switch.
 		{[]string{"update-map", "--name", "publish", "true"}, `{"id":"true","name":"publish"}`},
 		{[]string{"update-map", "--name", "--publish", "true"}, `{"id":"true","name":"--publish"}`},
-		{[]string{"get-map", "--api-key", "pretty", "true"}, `{"id":"true"}`},
 		{[]string{"get-map", "--pretty=false", "true"}, `{"id":"true"}`},
 		{[]string{"--help", "get-map", "m1"}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()
-			s := newService(t, func(request) answer { return tool(map[string]any{"ok": true}) })
-			h := newHarness(t, s)
-			h.vars["SNAPHOP_TOKEN"] = "shk_env"
+			s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"ok": true}) })
 			args := append([]string{}, tc.args...)
 			for i, arg := range args {
 				args[i] = strings.ReplaceAll(arg, "SERVICE", s.server.URL)
 			}
-			o := h.run(args...)
+			o := h.maps(args...)
 			if tc.arguments == "" {
-				if o.code != exitOK || !strings.Contains(o.stdout, "Usage: snaphop-maps get-map") {
+				if o.code != exitOK || !strings.Contains(o.stdout, "Usage: snaphop maps get-map") {
 					t.Fatalf("exit %d, stdout %s, stderr %s", o.code, o.stdout, o.stderr)
 				}
 				return
@@ -724,19 +652,47 @@ func TestLinesThatMeanWhatTheySay(t *testing.T) {
 	}
 }
 
-// TestLocalCommandsNeedNoService: help, version, schema and skill read neither --url nor --timeout,
-// so a service address the environment gets wrong does not stop them.
+// TestLocalCommandsNeedNoService: products, help, version, schema, skill, workspace and verify-release
+// read neither the addresses nor --timeout, so an address the environment gets wrong does not stop them.
 func TestLocalCommandsNeedNoService(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
 	h.vars["SNAPHOP_MAPS_URL"] = "http://192.168.1.10:8084"
-	for _, args := range [][]string{{"help"}, {"help", "get-map"}, {"version"}, {"schema"}, {"skill"}, {"version", "--timeout", "soon"}} {
+	for _, args := range [][]string{{"help"}, {"help", "maps"}, {"help", "maps", "get-map"}, {"help", "auth"}, {"version"}, {"schema"},
+		{"skill"}, {"products"}, {"workspace", "list"}, {"version", "--timeout", "soon"}} {
 		if o := h.run(args...); o.code != exitOK {
 			t.Fatalf("%v: exit %d, stderr %s", args, o.code, o.stderr)
 		}
 	}
-	p := h.run("list-maps").failure(t, exitUsage, "INVALID_URL")
-	if !strings.Contains(p.Message, "$SNAPHOP_MAPS_URL") || strings.Contains(p.Message, "--url") || !strings.Contains(p.Hint, "$SNAPHOP_MAPS_URL") {
+	p := h.maps("list-maps").failure(t, exitUsage, "INVALID_URL")
+	if !strings.Contains(p.Message, "$SNAPHOP_MAPS_URL") || !strings.Contains(p.Hint, "$SNAPHOP_MAPS_URL") {
+		t.Fatalf("error = %+v", p)
+	}
+	h.vars["SNAPHOP_MCP_URL"] = "ftp://nowhere"
+	for _, args := range [][]string{{"help"}, {"version"}, {"products"}, {"workspace", "list"}} {
+		if o := h.run(args...); o.code != exitOK {
+			t.Fatalf("%v: exit %d, stderr %s", args, o.code, o.stderr)
+		}
+	}
+	if p := h.run("sign", "ping").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "$SNAPHOP_MCP_URL") {
+		t.Fatalf("error = %+v", p)
+	}
+	// With --url, the credential still reads the environment's addresses, and refuses them as wrong.
+	if p := h.run("sign", "call", "x", "--url", "http://localhost:1").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "$SNAPHOP_MCP_URL") {
+		t.Fatalf("error = %+v", p)
+	}
+	delete(h.vars, "SNAPHOP_MCP_URL")
+	if p := h.maps("list-maps", "--url", "http://localhost:1").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "$SNAPHOP_MAPS_URL") {
+		t.Fatalf("error = %+v", p)
+	}
+	h.vars["SNAPHOP_MCP_URL"], h.vars["SNAPHOP_API_URL"] = "http://localhost:1", "ftp://nowhere"
+	if p := h.run("sign", "ping").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "$SNAPHOP_API_URL") {
+		t.Fatalf("error = %+v", p)
+	}
+	// $SNAPHOP_MCP_URL naming SnapHop Maps' own host is refused for every product.
+	delete(h.vars, "SNAPHOP_MAPS_URL")
+	h.vars["SNAPHOP_MCP_URL"], h.vars["SNAPHOP_API_URL"] = "https://Maps.SnapHop.ai", ""
+	if p := h.run("sign", "ping").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, LegacyMapsURL) {
 		t.Fatalf("error = %+v", p)
 	}
 }
@@ -744,120 +700,81 @@ func TestLocalCommandsNeedNoService(t *testing.T) {
 // TestStandardErrorIsOneDocumentPerLine, as the schema promises, even with --pretty.
 func TestStandardErrorIsOneDocumentPerLine(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) }))
-	o := h.run("list-maps", "--pretty", "--api-key", "shk_flag")
-	if lines := strings.Split(strings.TrimSpace(o.stderr), "\n"); len(lines) != 1 || !strings.Contains(o.stdout, "\n  ") {
-		t.Fatalf("stdout %q, stderr %q", o.stdout, o.stderr)
-	}
-	o = h.run("get-map", "--pretty")
+	_, h := mapsHarness(t, never(t))
+	o := h.maps("get-map", "--pretty")
 	if lines := strings.Split(strings.TrimSpace(o.stderr), "\n"); o.code != exitUsage || len(lines) != 1 {
 		t.Fatalf("stderr %q", o.stderr)
 	}
 }
 
-// TestAnUnknownToolIsNotCalledSafeToRepeat: `call` exists for tools newer than this build, which may
-// change something.
-func TestAnUnknownToolIsNotCalledSafeToRepeat(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, newService(t, func(request) answer { return answer{status: 504} }))
-	h.vars["SNAPHOP_TOKEN"] = "shk_env"
-	p := h.run("call", "delete_workspace", "--yes").failure(t, exitTransport, "HTTP_504")
-	if strings.Contains(p.Hint, "safe to repeat") || !strings.Contains(p.Hint, "may have been carried out") {
-		t.Fatalf("hint = %q", p.Hint)
-	}
-	if p := h.run("call", "list_maps").failure(t, exitTransport, "HTTP_504"); !strings.Contains(p.Hint, "safe to repeat") {
-		t.Fatalf("hint = %q", p.Hint)
-	}
-}
-
-// TestA401NotFromTheServiceIsNotTheTokensRefusal: a 401 without the control plane's JSON error, such
-// as a proxy's page or an empty body, says nothing of the token, so nothing advises replacing it.
-func TestA401NotFromTheServiceIsNotTheTokensRefusal(t *testing.T) {
-	t.Parallel()
-	for name, body := range map[string]string{
-		"empty":       "",
-		"page":        "<html><body>401 Authorization Required</body></html>",
-		"other JSON":  `{"message":"Unauthorized"}`,
-		"blank error": `{"error":"  "}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t, newService(t, func(request) answer { return answer{status: http.StatusUnauthorized, body: body} }))
-			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
-			p := h.run("list-maps").failure(t, exitTransport, "HTTP_401")
-			if p.OutcomeKnown == nil || !*p.OutcomeKnown || !strings.Contains(p.Hint, "Do not ask for a new token") {
-				t.Fatalf("error = %+v", p)
-			}
-		})
-	}
-}
-
-// TestA401WithoutAKeyIsNotTheKeysRefusal: nothing sent a token, so something else refused.
-func TestA401WithoutAKeyIsNotTheKeysRefusal(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, newService(t, func(request) answer { return answer{status: http.StatusUnauthorized} }))
-	for _, args := range [][]string{{"ping"}, {"tools"}} {
-		p := h.run(args...).failure(t, exitTransport, "HTTP_401")
-		if p.OutcomeKnown == nil || !*p.OutcomeKnown || strings.Contains(p.Hint, "token") {
-			t.Fatalf("%v: error = %+v", args, p)
-		}
-	}
-}
-
-// TestEveryDestructiveCommandNeedsConfirming holds the confirmations to the command table: a tool the
-// service calls destructive runs only with --yes, and nothing else asks for it.
+// TestEveryDestructiveCommandNeedsConfirming holds the confirmations to the tool file: a tool its
+// product calls destructive, explicitly, runs only with --yes, and nothing else asks for it.
 func TestEveryDestructiveCommandNeedsConfirming(t *testing.T) {
 	t.Parallel()
 	destructive := 0
-	for _, cmd := range commands() {
-		confirm, confirmed := confirmations[cmd.Tool]
-		if confirmed != cmd.Destructive {
-			t.Errorf("%s is destructive %v, but needs confirming %v", cmd.Name, cmd.Destructive, confirmed)
-		}
+	for _, cmd := range mapsProduct().commands() {
 		if !cmd.Destructive {
 			continue
 		}
 		destructive++
-		if confirm.message == "" || !strings.Contains(confirm.hint, "--yes") || !strings.Contains(cmd.Description, "--yes") {
-			t.Errorf("%s does not say it needs --yes: %+v", cmd.Name, confirm)
-		}
 		if !strings.Contains(cmd.Example, "--yes") {
 			t.Errorf("%s's example has no --yes: %s", cmd.Name, cmd.Example)
 		}
+		_, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
+		h.maps(cmd.Name, "m1").failure(t, exitUsage, "CONFIRMATION_REQUIRED")
+		h.maps(cmd.Name, "m1", "--yes").success(t)
 	}
-	if destructive != len(confirmations) {
-		t.Errorf("%d destructive commands, %d confirmations", destructive, len(confirmations))
+	if destructive != 1 {
+		t.Errorf("%d destructive commands; SnapHop Maps calls one tool destructive", destructive)
 	}
 }
 
-// TestARedactedErrorStaysJSON: a key the run knows can be digits that a number in an error also holds.
-// Taken out of the text, it would leave no JSON, so it is taken out of each value instead, and the error
-// is still one JSON document without the key.
+// TestARedactedErrorStaysJSON: a secret the run knows can be digits that a number in an error also
+// holds. Taken out of the text, it would leave no JSON, so it is taken out of each value instead.
 func TestARedactedErrorStaysJSON(t *testing.T) {
 	t.Parallel()
-	const key = "12345678"
-	h := newHarness(t, newService(t, func(request) answer {
-		return refusal(map[string]any{"error": map[string]any{
-			"code": "LIMIT_REACHED", "message": "key " + key + " is over its limit", "limit": 12345678, "used": 7,
-			"list": []any{12345678, "a " + key, true, nil}, key: "named",
-		}})
-	}))
-	h.vars["SNAPHOP_TOKEN"] = key
-	o := h.run("list-maps")
-	p := o.failure(t, exitRefused, "LIMIT_REACHED")
-	if strings.Contains(o.stderr, key) || strings.Count(o.stderr, "\n") != 1 || !strings.Contains(p.Message, "[REDACTED]") {
-		t.Fatalf("stderr = %s", o.stderr)
+	// The program a token command names prints a number, which is no token, so the error holds it.
+	const printed = "12345678"
+	_, h := mapsHarness(t, never(t))
+	inv := &invocation{env: defaults(h.env(nil, io.Discard, io.Discard)), ctx: context.Background()}
+	inv.known = []string{printed}
+	document := inv.redactValue(map[string]any{"limit": json.Number(printed), "used": json.Number("7"),
+		"list": []any{json.Number(printed), "a " + printed, true, nil}, printed: "named"})
+	want := map[string]any{"limit": "[REDACTED]", "used": json.Number("7"), "list": []any{"[REDACTED]", "a [REDACTED]", true, nil}, "[REDACTED]": "named"}
+	if !reflect.DeepEqual(document, want) {
+		t.Fatalf("redacted %v", document)
 	}
-	var document struct {
-		Error map[string]any `json:"error"`
+	var stderr strings.Builder
+	inv.env.Stderr = &stderr
+	inv.emit([]byte(`{"error":{"code":"X","limit":12345678}}`))
+	if stderr.String() != `{"error":{"code":"X","limit":"[REDACTED]"}}`+"\n" {
+		t.Fatalf("stderr %s", stderr.String())
 	}
-	if err := json.Unmarshal([]byte(o.stderr), &document); err != nil {
-		t.Fatal(err)
+}
+
+func TestAnAnswerThatCannotBePrintedIsReported(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"maps", "create-map", "--name", "N"}, "list-maps"},
+		{[]string{"maps", "get-map", "m1"}, "safe to repeat"},
+		{[]string{"maps", "ping"}, "Run it again"},
+		{[]string{"maps"}, "Run it again"},
+		{[]string{"version"}, "Run it again"},
+		{[]string{"help"}, "Run it again"},
+		{nil, "Run it again"},
+		{[]string{"maps", "get-map", "--help"}, "Run it again"},
 	}
-	want := map[string]any{"limit": "[REDACTED]", "used": 7.0, "list": []any{"[REDACTED]", "a [REDACTED]", true, nil}, "[REDACTED]": "named"}
-	for name, value := range want {
-		if !reflect.DeepEqual(document.Error[name], value) {
-			t.Errorf("error.%s = %v, want %v", name, document.Error[name], value)
-		}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Parallel()
+			_, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"id": "m1"}) })
+			h.stdout = failingWriter{}
+			if p := h.run(tc.args...).failure(t, exitUnwritten, "OUTPUT_FAILED"); !strings.Contains(p.Hint, tc.hint) {
+				t.Fatalf("hint = %q, want %q", p.Hint, tc.hint)
+			}
+		})
 	}
 }

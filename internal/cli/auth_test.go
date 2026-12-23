@@ -1,0 +1,522 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/snaphop/snaphop-cli/internal/credentials"
+)
+
+// fakeKeychain is the command line of a system keychain, secret-tool's or macOS's security, as a
+// programRunner: it keeps secrets by account, and records every program's arguments.
+type fakeKeychain struct {
+	mu      sync.Mutex
+	secrets map[string]string
+	argv    [][]string
+	stdin   []string
+	// fail fails the named action: store, lookup or clear.
+	fail string
+	// lie makes lookup give back something other than what was stored.
+	lie bool
+}
+
+func newFakeKeychain() *fakeKeychain { return &fakeKeychain{secrets: map[string]string{}} }
+
+func (k *fakeKeychain) run(_ context.Context, argv []string, stdin []byte, _ int) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.argv = append(k.argv, argv)
+	k.stdin = append(k.stdin, string(stdin))
+	action, account, secret := "", "", string(stdin)
+	switch {
+	case slices.Equal(argv, []string{macSecurity, "-i"}):
+		// One line, every word in double quotes.
+		words := strings.Split(strings.Trim(strings.TrimSuffix(string(stdin), "\n"), `"`), `" "`)
+		action, account, secret = "store", words[slices.Index(words, "-a")+1], words[slices.Index(words, "-w")+1]
+	case argv[0] == macSecurity:
+		action = map[string]string{"find-generic-password": "lookup", "delete-generic-password": "clear"}[argv[1]]
+		account = argv[slices.Index(argv, "-a")+1]
+	default:
+		action, account = argv[1], argv[len(argv)-1]
+	}
+	if action == k.fail {
+		return nil, errors.New(action + " failed")
+	}
+	switch action {
+	case "store":
+		k.secrets[account] = secret
+	case "lookup":
+		if k.lie {
+			return []byte(otherToken + "\n"), nil
+		}
+		held, ok := k.secrets[account]
+		if !ok {
+			return nil, errors.New("no such item")
+		}
+		return []byte(held + "\n"), nil
+	case "clear":
+		delete(k.secrets, account)
+	}
+	return nil, nil
+}
+
+// noSecretInArguments fails a test whose programs were given a secret among their arguments.
+func (k *fakeKeychain) noSecretInArguments(t *testing.T, secrets ...string) {
+	t.Helper()
+	for _, argv := range k.argv {
+		for _, word := range argv {
+			for _, secret := range secrets {
+				if strings.Contains(word, secret) {
+					t.Errorf("a program was given a secret among its arguments: %q", argv)
+				}
+			}
+		}
+	}
+}
+
+// keychainHarness is a harness whose system has the keychain of goos, as fake.
+func keychainHarness(t *testing.T, system string, plane *service) (*harness, *fakeKeychain) {
+	t.Helper()
+	h := newHarness(t, nil).plane(plane)
+	chain := newFakeKeychain()
+	h.goos, h.program = system, chain.run
+	h.lookPath = func(name string) (string, error) { return "/usr/bin/" + filepath.Base(name), nil }
+	return h, chain
+}
+
+func controlPlane(t *testing.T, revoke func(r request) answer) *service {
+	t.Helper()
+	return newServiceAt(t, "", func(r request) answer {
+		if r.Method == http.MethodDelete {
+			return revoke(r)
+		}
+		return tool(map[string]any{"ok": true})
+	})
+}
+
+func revoked(request) answer { return answer{status: http.StatusNoContent} }
+
+// TestATokenIsKeptInTheKeychainAndNeverAnArgument is Stack ADR 0022, decision 5, and ADR 0016 here: on
+// macOS and on the Secret Service, the token goes in the keychain by standard input, is read back to
+// check, is sent from there, and is removed on logout. No program is ever given it as an argument.
+func TestATokenIsKeptInTheKeychainAndNeverAnArgument(t *testing.T) {
+	t.Parallel()
+	for system, storage := range map[string]string{"darwin": "macos-keychain", "linux": "secret-service", "freebsd": "secret-service"} {
+		t.Run(system, func(t *testing.T) {
+			t.Parallel()
+			s := controlPlane(t, revoked)
+			h, chain := keychainHarness(t, system, s)
+			h.stdin = strings.NewReader(controlPlaneToken + "\n")
+			o := h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+			if out := o.success(t); out["storage"] != storage || out["workspace"] != "ws_1" || out["mcpUrl"] != s.server.URL || len(o.warnings(t)) != 0 {
+				t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
+			}
+			path, _ := credentials.DefaultPath(h.config)
+			if data, _ := os.ReadFile(path); strings.Contains(string(data), controlPlaneToken) || !strings.Contains(string(data), storage) {
+				t.Fatalf("the file holds %s", data)
+			}
+			h.maps("list-maps").success(t)
+			if r := s.received()[0]; r.Auth != "Bearer "+controlPlaneToken {
+				t.Fatalf("sent %q", r.Auth)
+			}
+			if out := h.run("auth", "status").success(t); out["source"] != "kept" || out["storage"] != storage || out["workspace"] != "ws_1" {
+				t.Fatalf("status %v", out)
+			}
+			if out := h.run("auth", "logout").success(t); out["revoked"] != true || out["forgotten"] != true {
+				t.Fatalf("logout %v", out)
+			}
+			if r := s.received()[1]; r.Method != http.MethodDelete || r.Path != "/v1/token" || r.Auth != "Bearer "+controlPlaneToken {
+				t.Fatalf("revoke %+v", r)
+			}
+			if len(chain.secrets) != 0 {
+				t.Fatalf("the keychain still holds %v", chain.secrets)
+			}
+			chain.noSecretInArguments(t, controlPlaneToken, "Qw7-Qw7")
+			if !slices.Contains(chain.stdin, controlPlaneToken) && system != "darwin" {
+				t.Fatalf("the secret did not go by standard input: %q", chain.stdin)
+			}
+		})
+	}
+}
+
+// TestAKeychainThatFailsLeavesTheFile: a keychain that cannot store, or that gives back another
+// secret, leaves the token in the 0600 file, with a warning saying why.
+func TestAKeychainThatFailsLeavesTheFile(t *testing.T) {
+	t.Parallel()
+	for _, setup := range []func(*fakeKeychain){
+		func(k *fakeKeychain) { k.fail = "store" },
+		func(k *fakeKeychain) { k.fail = "lookup" },
+		func(k *fakeKeychain) { k.lie = true },
+	} {
+		s := controlPlane(t, revoked)
+		h, chain := keychainHarness(t, "linux", s)
+		setup(chain)
+		h.stdin = strings.NewReader(controlPlaneToken)
+		o := h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+		if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "CREDENTIALS_IN_FILE" ||
+			!strings.Contains(o.stderr, "secret-service did not keep it") {
+			t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
+		}
+		chain.fail, chain.lie = "", false
+		h.maps("list-maps").success(t)
+		if r := s.only(); r.Auth != "Bearer "+controlPlaneToken {
+			t.Fatalf("sent %q", r.Auth)
+		}
+	}
+}
+
+// TestTheFileIsTheFallback where no keychain can be reached, as on a server without a session bus.
+func TestTheFileIsTheFallback(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(h *harness){
+		"no secret-tool": func(*harness) {},
+		"no security":    func(h *harness) { h.goos = "darwin" },
+		"no Windows Credential Manager in this build": func(h *harness) {
+			h.goos = "windows"
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := controlPlane(t, revoked)
+			h := newHarness(t, nil).plane(s)
+			setup(h)
+			h.stdin = strings.NewReader(controlPlaneToken + "\r\n")
+			o := h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+			if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "CREDENTIALS_IN_FILE" {
+				t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
+			}
+			path, _ := credentials.DefaultPath(h.config)
+			if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+				t.Fatalf("file %v, %v", info, err)
+			}
+			h.run("auth", "logout").success(t)
+		})
+	}
+}
+
+// TestAKeptTokenThatCannotBeReadSendsNothing: one in a keychain this system cannot reach, or one whose
+// keychain gives back what is not a token.
+func TestAKeptTokenThatCannotBeReadSendsNothing(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "linux", s)
+	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "macos-keychain"}, true)
+	h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	keep(t, h, credentials.Token{Workspace: "ws_2", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}, false)
+	chain.secrets["ws_2@"+s.server.URL] = "garbage"
+	h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	// Logout still forgets it, and says it was not revoked.
+	p := h.run("auth", "logout").failure(t, exitFailure, "TOKEN_NOT_REVOKED")
+	if p.Revoked == nil || *p.Revoked {
+		t.Fatalf("error %+v", p)
+	}
+	if out := h.run("workspace", "list").success(t); len(out["workspaces"].([]any)) != 1 || out["active"] != nil {
+		t.Fatalf("list %v", out)
+	}
+	if len(s.received()) != 0 {
+		t.Fatalf("sent %+v", s.received())
+	}
+}
+
+func TestLoginRefusals(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	cases := []struct {
+		name  string
+		args  []string
+		stdin string
+		vars  map[string]string
+		exit  int
+		code  string
+	}{
+		{"no browser sign-in yet", []string{"auth", "login"}, "", nil, exitUsage, "BROWSER_SIGN_IN_UNAVAILABLE"},
+		{"no workspace", []string{"auth", "login", "--with-token"}, controlPlaneToken, nil, exitUsage, "INVALID_WORKSPACE"},
+		{"not a workspace", []string{"auth", "login", "--with-token", "--workspace", "w1"}, controlPlaneToken, nil, exitUsage, "INVALID_WORKSPACE"},
+		{"not a token", []string{"auth", "login", "--with-token", "--workspace", "ws_1"}, "hello", nil, exitUsage, "INVALID_TOKEN"},
+		{"two tokens", []string{"auth", "login", "--with-token", "--workspace", "ws_1"}, controlPlaneToken + "\n" + otherToken, nil, exitUsage, "INVALID_TOKEN"},
+		{"too much", []string{"auth", "login", "--with-token", "--workspace", "ws_1"}, strings.Repeat("x", 5000), nil, exitUsage, "INVALID_TOKEN"},
+		{"no API for another plane", []string{"auth", "login", "--with-token", "--workspace", "ws_1"}, controlPlaneToken,
+			map[string]string{"SNAPHOP_API_URL": ""}, exitUsage, "API_URL_REQUIRED"},
+		{"a bad plane", []string{"auth", "login", "--with-token", "--workspace", "ws_1"}, controlPlaneToken,
+			map[string]string{"SNAPHOP_MCP_URL": "ftp://x"}, exitUsage, "INVALID_URL"},
+		{"no action", []string{"auth"}, "", nil, exitUsage, "UNKNOWN_ACTION"},
+		{"another action", []string{"auth", "refresh"}, "", nil, exitUsage, "UNKNOWN_ACTION"},
+		{"status of a bad plane", []string{"auth", "status"}, "", map[string]string{"SNAPHOP_MCP_URL": "ftp://x"}, exitUsage, "INVALID_URL"},
+		{"logout of a bad plane", []string{"auth", "logout"}, "", map[string]string{"SNAPHOP_MCP_URL": "ftp://x"}, exitUsage, "INVALID_URL"},
+		{"logout of nothing", []string{"auth", "logout"}, "", nil, exitUsage, "NOT_SIGNED_IN"},
+		{"logout of a bad workspace", []string{"auth", "logout", "--workspace", "x"}, "", nil, exitUsage, "INVALID_WORKSPACE"},
+		{"status of a bad workspace", []string{"auth", "status", "--workspace", "x"}, "", nil, exitUsage, "INVALID_WORKSPACE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, nil).plane(s)
+			for name, value := range tc.vars {
+				h.vars[name] = value
+			}
+			h.stdin = strings.NewReader(tc.stdin)
+			o := h.run(tc.args...)
+			p := o.failure(t, tc.exit, tc.code)
+			if p.Hint == "" || strings.Contains(o.stderr, controlPlaneToken) {
+				t.Fatalf("error %+v", p)
+			}
+		})
+	}
+	h := newHarness(t, nil).plane(s)
+	h.stdin = failingReader{}
+	h.run("auth", "login", "--with-token", "--workspace", "ws_1").failure(t, exitFailure, "INPUT_UNREADABLE")
+	if len(s.received()) != 0 {
+		t.Fatalf("sent %+v", s.received())
+	}
+}
+
+// TestATokenThatCannotBeKeptIsRevoked is Stack ADR 0022, decision 8: exit 6, and error.revoked says
+// whether it can still do anything.
+func TestATokenThatCannotBeKeptIsRevoked(t *testing.T) {
+	t.Parallel()
+	for _, answered := range []int{http.StatusNoContent, http.StatusUnauthorized, http.StatusInternalServerError} {
+		s := controlPlane(t, func(request) answer { return answer{status: answered} })
+		h, chain := keychainHarness(t, "linux", s)
+		// The file cannot be written: its directory is a file.
+		h.config = func() (string, error) { return h.file("config", ""), nil }
+		h.stdin = strings.NewReader(controlPlaneToken)
+		p := h.run("auth", "login", "--with-token", "--workspace", "ws_1").failure(t, exitNotKept, "TOKEN_NOT_KEPT")
+		wantRevoked := answered != http.StatusInternalServerError
+		if p.Revoked == nil || *p.Revoked != wantRevoked || !strings.Contains(p.Hint, map[bool]string{true: "was revoked", false: "could not be revoked"}[wantRevoked]) {
+			t.Fatalf("error %+v", p)
+		}
+		if r := s.only(); r.Method != http.MethodDelete || r.Auth != "Bearer "+controlPlaneToken {
+			t.Fatalf("revoke %+v", r)
+		}
+		if len(chain.secrets) != 0 {
+			t.Fatalf("the keychain keeps %v", chain.secrets)
+		}
+	}
+	// The file fallback too, and a control plane that cannot be reached.
+	h := newHarness(t, nil)
+	h.vars["SNAPHOP_MCP_URL"], h.vars["SNAPHOP_API_URL"] = "http://127.0.0.1:1", "http://127.0.0.1:1"
+	h.config = func() (string, error) { return "", errors.New("no configuration directory") }
+	h.stdin = strings.NewReader(controlPlaneToken)
+	if p := h.run("auth", "login", "--with-token", "--workspace", "ws_1").failure(t, exitNotKept, "TOKEN_NOT_KEPT"); *p.Revoked {
+		t.Fatalf("error %+v", p)
+	}
+}
+
+func TestLogoutThatCannotRevoke(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, func(request) answer { return answer{status: http.StatusBadGateway} })
+	h := newHarness(t, nil).plane(s)
+	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Secret: controlPlaneToken}, true)
+	p := h.run("auth", "logout").failure(t, exitTransport, "TOKEN_NOT_REVOKED")
+	if !strings.Contains(p.Message, "502") || !strings.Contains(p.Hint, DashboardURL) {
+		t.Fatalf("error %+v", p)
+	}
+	// Forgotten anyway.
+	h.run("auth", "logout").failure(t, exitUsage, "NOT_SIGNED_IN")
+	// A token kept for a plane whose API is not named now is forgotten unrevoked, and nothing goes to the
+	// default API.
+	h.vars["SNAPHOP_API_URL"] = ""
+	path, _ := credentials.DefaultPath(h.config)
+	store := credentials.Store{Path: path}
+	_ = store.Update(func(state *credentials.State) error {
+		state.Tokens = []credentials.Token{{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: "", Storage: "file", Secret: controlPlaneToken}}
+		state.Active = "ws_1"
+		return nil
+	})
+	o := h.run("auth", "logout")
+	o.failure(t, exitUsage, "TOKEN_NOT_REVOKED")
+	if strings.Join(o.warnings(t), " ") != "API_URL_NOT_SET" {
+		t.Fatalf("stderr %s", o.stderr)
+	}
+	// A file that cannot be written after revoking says so.
+	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: "", Secret: controlPlaneToken}, true)
+	if runtime.GOOS != "windows" {
+		dir := filepath.Dir(path)
+		_ = os.Chmod(dir, 0o500)
+		defer os.Chmod(dir, 0o700)
+		h.run("auth", "logout").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
+	}
+}
+
+// TestAuthStatusNeverShowsTheToken, and says where it would come from.
+func TestAuthStatusNeverShowsTheToken(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil)
+	out := h.run("auth", "status").success(t)
+	if out["source"] != "none" || out["mcpUrl"] != DefaultMCPURL || out["apiUrl"] != DefaultAPIURL || out["introspection"] != false {
+		t.Fatalf("status %v", out)
+	}
+	h.vars["SNAPHOP_MCP_URL"] = "http://localhost:8080"
+	o := h.run("auth", "status")
+	if out := o.success(t); out["apiUrl"] != nil || strings.Join(o.warnings(t), " ") != "API_URL_NOT_SET" {
+		t.Fatalf("status %s %s", o.stdout, o.stderr)
+	}
+	h.vars["SNAPHOP_TOKEN_COMMAND"] = `["never-run"]`
+	if out := h.run("auth", "status").success(t); out["source"] != "tokenCommand" {
+		t.Fatalf("status %v", out)
+	}
+}
+
+func TestWorkspaces(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h := newHarness(t, nil).plane(s)
+	if out := h.run("workspace", "list").success(t); out["active"] != nil || len(out["workspaces"].([]any)) != 0 {
+		t.Fatalf("list %v", out)
+	}
+	for _, workspace := range []string{"ws_1", "ws_2"} {
+		h.stdin = strings.NewReader(controlPlaneToken)
+		h.run("auth", "login", "--with-token", "--workspace", workspace).success(t)
+	}
+	// Logging in again replaces the token, not adds one.
+	h.stdin = strings.NewReader(otherToken)
+	h.run("auth", "login", "--with-token", "--workspace", "ws_1").success(t)
+	out := h.run("workspace", "list").success(t)
+	if out["active"] != "ws_1" || len(out["workspaces"].([]any)) != 2 || strings.Contains(h.run("workspace", "list").stdout, "sh_") {
+		t.Fatalf("list %v", out)
+	}
+	h.maps("list-maps").success(t)
+	if r := s.received()[0]; r.Auth != "Bearer "+otherToken {
+		t.Fatalf("sent %q", r.Auth)
+	}
+	if out := h.run("workspace", "use", "ws_2").success(t); out["active"] != "ws_2" {
+		t.Fatalf("use %v", out)
+	}
+	h.maps("list-maps").success(t)
+	if r := s.received()[1]; r.Auth != "Bearer "+controlPlaneToken {
+		t.Fatalf("sent %q", r.Auth)
+	}
+	h.run("workspace", "use", "ws_3").failure(t, exitUsage, "NOT_SIGNED_IN")
+	h.run("workspace").failure(t, exitUsage, "UNKNOWN_ACTION")
+	h.run("workspace", "use").failure(t, exitUsage, "UNEXPECTED_ARGUMENT")
+	h.run("workspace", "list", "ws_1").failure(t, exitUsage, "UNEXPECTED_ARGUMENT")
+	h.run("workspace", "use", "ws_1", "ws_2").failure(t, exitUsage, "UNEXPECTED_ARGUMENT")
+	// A file that cannot be read, or written, says so.
+	path, _ := credentials.DefaultPath(h.config)
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(filepath.Dir(path), 0o500)
+		h.run("workspace", "use", "ws_1").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
+		_ = os.Chmod(filepath.Dir(path), 0o700)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.run("workspace", "list").failure(t, exitFailure, "CREDENTIALS_UNREADABLE")
+	h.maps("list-maps").failure(t, exitFailure, "CREDENTIALS_UNREADABLE")
+}
+
+// TestAnExposedFileIsMadePrivate, and the run says so.
+func TestAnExposedFileIsMadePrivate(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no mode bits; exposed_windows.go reads the file's ACL instead")
+	}
+	h := newHarness(t, nil)
+	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: DefaultMCPURL, APIURL: DefaultAPIURL, Secret: controlPlaneToken}, true)
+	path, _ := credentials.DefaultPath(h.config)
+	_ = os.Chmod(path, 0o644)
+	o := h.run("workspace", "list")
+	if o.success(t); strings.Join(o.warnings(t), " ") != "CREDENTIALS_FILE_EXPOSED" {
+		t.Fatalf("stderr %s", o.stderr)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+}
+
+// TestTheTokenCommand is Stack ADR 0022, decision 5: a JSON array, run with no shell, with a timeout and a
+// cap on what it prints, which must print one token, and whose standard error is never echoed.
+func TestTheTokenCommand(t *testing.T) {
+	t.Parallel()
+	exited := func() error {
+		return exec.Command(os.Args[0], helperProgram, "exit3").Run()
+	}
+	cases := []struct {
+		name    string
+		raw     string
+		printed string
+		err     func() error
+		slow    bool
+		exit    int
+		code    string
+		says    string
+	}{
+		{"one token", `["printer", "token", "--grant", "agr_1"]`, controlPlaneToken + "\n", nil, false, exitOK, "", ""},
+		{"not an array", `printer token`, "", nil, false, exitUsage, "INVALID_TOKEN_COMMAND", "JSON array"},
+		{"an empty array", `[]`, "", nil, false, exitUsage, "INVALID_TOKEN_COMMAND", "JSON array"},
+		{"an empty program", `[""]`, "", nil, false, exitUsage, "INVALID_TOKEN_COMMAND", "JSON array"},
+		{"a string", `"printer"`, "", nil, false, exitUsage, "INVALID_TOKEN_COMMAND", "JSON array"},
+		{"not a token", `["printer"]`, "hello there", nil, false, exitFailure, "TOKEN_COMMAND_FAILED", "other than one SnapHop API token"},
+		{"two tokens", `["printer"]`, controlPlaneToken + "\n" + otherToken + "\n", nil, false, exitFailure, "TOKEN_COMMAND_FAILED", "other than one"},
+		{"too much", `["printer"]`, "", func() error { return errOutputTooLarge }, false, exitFailure, "TOKEN_COMMAND_FAILED", "more than 4 KiB"},
+		{"an exit status", `["printer"]`, "", exited, false, exitFailure, "TOKEN_COMMAND_FAILED", "status 3"},
+		{"not found", `["printer"]`, "", func() error { return exec.ErrNotFound }, false, exitFailure, "TOKEN_COMMAND_FAILED", "could not be run"},
+		{"too slow", `["printer"]`, "", nil, true, exitFailure, "TOKEN_COMMAND_FAILED", "did not finish within 50ms"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, h := mapsHarness(t, func(request) answer { return tool(map[string]any{"ok": true}) })
+			delete(h.vars, "SNAPHOP_TOKEN")
+			h.vars["SNAPHOP_TOKEN_COMMAND"] = tc.raw
+			h.timeout = 50 * time.Millisecond
+			var given [][]string
+			h.program = func(ctx context.Context, argv []string, stdin []byte, limit int) ([]byte, error) {
+				given = append(given, argv)
+				if limit != 4<<10 || len(stdin) != 0 {
+					t.Errorf("limit %d, stdin %q", limit, stdin)
+				}
+				if tc.slow {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				if tc.err != nil {
+					return nil, tc.err()
+				}
+				return []byte(tc.printed), nil
+			}
+			o := h.maps("list-maps")
+			if tc.exit == exitOK {
+				o.success(t)
+				if r := s.only(); r.Auth != "Bearer "+controlPlaneToken || !slices.Equal(given[0], []string{"printer", "token", "--grant", "agr_1"}) {
+					t.Fatalf("sent %q after running %q", r.Auth, given)
+				}
+				return
+			}
+			p := o.failure(t, tc.exit, tc.code)
+			if !strings.Contains(p.Message, tc.says) || strings.Contains(o.stderr, "hello there") || strings.Contains(o.stderr, controlPlaneToken) {
+				t.Fatalf("error %+v, stderr %s", p, o.stderr)
+			}
+			if tc.name == "an exit status" && (p.ExitStatus == nil || *p.ExitStatus != 3) {
+				t.Fatalf("exitStatus %v", p.ExitStatus)
+			}
+			if len(s.received()) != 0 {
+				t.Fatalf("sent %+v", s.received())
+			}
+		})
+	}
+	// It is run only for its own address: --url elsewhere runs nothing.
+	_, h := mapsHarness(t, never(t))
+	delete(h.vars, "SNAPHOP_TOKEN")
+	h.vars["SNAPHOP_TOKEN_COMMAND"] = `["printer"]`
+	h.maps("list-maps", "--url", "http://localhost:1").failure(t, exitUsage, "TOKEN_NOT_FOR_ADDRESS")
+}
+
+// TestAWorkspaceIsAnID: --workspace for a tool call is checked before anything is read.
+func TestAWorkspaceIsAnID(t *testing.T) {
+	t.Parallel()
+	if !workspaceShape.MatchString("ws_01JQ") || workspaceShape.MatchString("ws_") || workspaceShape.MatchString("ws_a-b") {
+		t.Fatal("workspaceShape")
+	}
+}

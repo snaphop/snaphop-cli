@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,9 +83,16 @@ func TestTheSkillFollowsTheAgentSkillsSpecification(t *testing.T) {
 func TestTheSkillNamesEveryCommand(t *testing.T) {
 	t.Parallel()
 	text := skillText(t)
-	for _, cmd := range commands() {
-		if !strings.Contains(text, "snaphop-maps "+cmd.Name) {
-			t.Errorf("SKILL.md never shows `snaphop-maps %s`", cmd.Name)
+	for _, cmd := range localCommands() {
+		if !strings.Contains(text, "snaphop "+cmd.Name) {
+			t.Errorf("SKILL.md never shows `snaphop %s`", cmd.Name)
+		}
+	}
+	for _, p := range products {
+		for _, cmd := range p.commands() {
+			if !strings.Contains(text, "snaphop "+p.Slug+" "+cmd.Name) && (p.tools != nil || cmd.Tool == "") {
+				t.Errorf("SKILL.md never shows `snaphop %s %s`", p.Slug, cmd.Name)
+			}
 		}
 	}
 }
@@ -104,9 +112,16 @@ func TestEveryExampleInTheSkillRuns(t *testing.T) {
 			s := newService(t, func(r request) answer {
 				return tool(map[string]any{"id": "m1", "published": map[string]any{"page": "https://maps.example/m1/"}})
 			})
-			h := newHarness(t, s)
+			h := newHarness(t, nil).plane(s)
+			s.path = ""
 			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
-			if o := h.run(example[1:]...); o.code != exitOK {
+			args := example[1:]
+			// A token piped in is one the harness gives.
+			if i := slices.Index(args, "<"); i >= 0 {
+				args, h.stdin = args[:i], strings.NewReader(controlPlaneToken+"\n")
+				delete(h.vars, "SNAPHOP_TOKEN")
+			}
+			if o := h.run(args...); o.code != exitOK {
 				t.Fatalf("exit %d\nstdout: %s\nstderr: %s", o.code, o.stdout, o.stderr)
 			}
 			// What the example sends is what the tool takes: no misspelt field, no value of the wrong type.
@@ -128,7 +143,7 @@ func toolSchemas(t *testing.T) map[string]map[string]any {
 			InputSchema map[string]any `json:"inputSchema"`
 		} `json:"tools"`
 	}
-	data, _ := testdata.ReadFile("testdata/tools.json")
+	data, _ := os.ReadFile(filepath.Join("..", "catalog", "maps.json"))
 	if err := json.Unmarshal(data, &listed); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +227,7 @@ func codeBlocks(markdown string) string {
 	return b.String()
 }
 
-// shellCommands splits script text into the snaphop-maps commands a POSIX shell would run: quotes
+// shellCommands splits script text into the snaphop commands a POSIX shell would run: quotes
 // may span lines, a backslash before a newline continues the line, and # starts a comment.
 func shellCommands(t *testing.T, script string) [][]string {
 	t.Helper()
@@ -229,7 +244,7 @@ func shellCommands(t *testing.T, script string) [][]string {
 	}
 	endCommand := func() {
 		endWord()
-		if len(words) > 0 && words[0] == "snaphop-maps" {
+		if len(words) > 0 && words[0] == "snaphop" {
 			commands = append(commands, words)
 		}
 		words = nil
@@ -281,7 +296,7 @@ func TestSkillInstallPutsItWhereEachClientLooks(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
 			home, _ := h.homeDir()
-			want := filepath.Join(home, filepath.FromSlash(client.Directory), "snaphop-maps")
+			want := filepath.Join(home, filepath.FromSlash(client.Directory), "snaphop")
 			out := h.run("skill", "install", "--client", strings.ToUpper(client.Name)).success(t)
 			if out["path"] != want || out["client"] != client.Name || out["replaced"] != false {
 				t.Fatalf("install = %v, want path %s", out, want)
@@ -308,7 +323,7 @@ func TestSkillInstallFollowsTheUsersOwnLinks(t *testing.T) {
 	}
 	link(t, dotfiles, filepath.Join(home, ".claude"))
 	h.run("skill", "install", "--client", "claude").success(t)
-	if data, err := os.ReadFile(filepath.Join(dotfiles, "skills", "snaphop-maps", "SKILL.md")); err != nil || string(data) != skillText(t) {
+	if data, err := os.ReadFile(filepath.Join(dotfiles, "skills", "snaphop", "SKILL.md")); err != nil || string(data) != skillText(t) {
 		t.Fatalf("the skill did not go through the link: %v", err)
 	}
 }
@@ -318,7 +333,7 @@ func TestSkillInstallIntoAProject(t *testing.T) {
 	h := newHarness(t, nil)
 	project := filepath.Join(h.dir, "project")
 	out := h.run("skill", "install", "--client", "gemini", "--project", project).success(t)
-	if out["path"] != filepath.Join(project, ".gemini", "skills", "snaphop-maps") {
+	if out["path"] != filepath.Join(project, ".gemini", "skills", "snaphop") {
 		t.Fatalf("install = %v", out)
 	}
 }
@@ -342,7 +357,7 @@ func TestSkillRefusals(t *testing.T) {
 			return []string{"skill", "install", "--client", "claude", "--project", h.file("project", "")}
 		}, exitFailure, "SKILL_NOT_INSTALLED"},
 		{"something in the way", func(h *harness) []string {
-			if err := os.MkdirAll(filepath.Join(h.dir, ".claude", "skills", "snaphop-maps", "SKILL.md"), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(h.dir, ".claude", "skills", "snaphop", "SKILL.md"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return []string{"skill", "install", "--client", "claude", "--project", h.dir}
@@ -379,7 +394,7 @@ func TestSkillPackMakesAnUploadableZip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(archive.File) != 1 || archive.File[0].Name != "snaphop-maps/SKILL.md" {
+	if len(archive.File) != 1 || archive.File[0].Name != "snaphop/SKILL.md" {
 		t.Fatalf("zip holds %v", archive.File)
 	}
 	entry, _ := archive.File[0].Open()
@@ -418,10 +433,10 @@ func TestSkillInstallNeverWritesThroughALink(t *testing.T) {
 		refused string
 	}{
 		{"the skill file is a link", func(t *testing.T, project, victim string) {
-			link(t, filepath.Join(victim, "credentials.json"), filepath.Join(project, ".claude", "skills", "snaphop-maps", "SKILL.md"))
+			link(t, filepath.Join(victim, "credentials.json"), filepath.Join(project, ".claude", "skills", "snaphop", "SKILL.md"))
 		}, ""},
 		{"the skill's directory is a link", func(t *testing.T, project, victim string) {
-			link(t, victim, filepath.Join(project, ".claude", "skills", "snaphop-maps"))
+			link(t, victim, filepath.Join(project, ".claude", "skills", "snaphop"))
 		}, "is a link or a file, not the skill's own directory"},
 		{"a directory above it is a link inside the project", func(t *testing.T, project, _ string) {
 			link(t, "elsewhere", filepath.Join(project, ".claude"))
@@ -435,7 +450,7 @@ func TestSkillInstallNeverWritesThroughALink(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
 			project, victim := filepath.Join(h.dir, "project"), filepath.Join(h.dir, "victim")
-			if err := os.MkdirAll(filepath.Join(victim, "skills", "snaphop-maps"), 0o700); err != nil {
+			if err := os.MkdirAll(filepath.Join(victim, "skills", "snaphop"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(victim, "credentials.json"), []byte(credentials), 0o600); err != nil {
@@ -445,7 +460,7 @@ func TestSkillInstallNeverWritesThroughALink(t *testing.T) {
 			o := h.run("skill", "install", "--client", "claude", "--project", project)
 			if tc.refused == "" {
 				o.success(t)
-				if data, err := os.ReadFile(filepath.Join(project, ".claude", "skills", "snaphop-maps", "SKILL.md")); err != nil || string(data) != skillText(t) {
+				if data, err := os.ReadFile(filepath.Join(project, ".claude", "skills", "snaphop", "SKILL.md")); err != nil || string(data) != skillText(t) {
 					t.Fatalf("the skill was not installed in place of the link: %v", err)
 				}
 			} else if p := o.failure(t, exitFailure, "SKILL_NOT_INSTALLED"); !strings.Contains(p.Message, tc.refused) {
@@ -454,7 +469,7 @@ func TestSkillInstallNeverWritesThroughALink(t *testing.T) {
 			if data, _ := os.ReadFile(filepath.Join(victim, "credentials.json")); string(data) != credentials {
 				t.Fatalf("the credentials file now holds %.60q", data)
 			}
-			if entries, _ := os.ReadDir(filepath.Join(victim, "skills", "snaphop-maps")); len(entries) != 0 {
+			if entries, _ := os.ReadDir(filepath.Join(victim, "skills", "snaphop")); len(entries) != 0 {
 				t.Fatalf("wrote outside the project: %v", entries)
 			}
 		})
@@ -467,9 +482,9 @@ func TestSkillInstallRefusesAFileWhereItsDirectoryGoes(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.dir, ".claude", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.file(filepath.Join(".claude", "skills", "snaphop-maps"), "mine")
+	h.file(filepath.Join(".claude", "skills", "snaphop"), "mine")
 	h.run("skill", "install", "--client", "claude", "--project", h.dir).failure(t, exitFailure, "SKILL_NOT_INSTALLED")
-	if data, _ := os.ReadFile(filepath.Join(h.dir, ".claude", "skills", "snaphop-maps")); string(data) != "mine" {
+	if data, _ := os.ReadFile(filepath.Join(h.dir, ".claude", "skills", "snaphop")); string(data) != "mine" {
 		t.Fatalf("the file now holds %q", data)
 	}
 }

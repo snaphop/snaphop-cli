@@ -1,5 +1,5 @@
-// Command snaphop is SnapHop from the command line, for AI agents. Run it without
-// arguments for help, or `snaphop schema` for the same as JSON.
+// Command snaphop is SnapHop's products from the command line, for AI agents: `snaphop PRODUCT
+// COMMAND`. Run it without arguments for help, or `snaphop schema` for the same as JSON.
 package main
 
 import (
@@ -24,13 +24,14 @@ func main() {
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := cli.Run(ctx, cli.Env{
-		Args:    os.Args[1:],
-		Stdin:   os.Stdin,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Getenv:  os.Getenv,
-		HomeDir: os.UserHomeDir,
-		Version: cli.Version(version, debug.ReadBuildInfo),
+		Args:      os.Args[1:],
+		Stdin:     os.Stdin,
+		Stdout:    os.Stdout,
+		Stderr:    os.Stderr,
+		Getenv:    os.Getenv,
+		HomeDir:   os.UserHomeDir,
+		ConfigDir: os.UserConfigDir,
+		Version:   cli.Version(version, debug.ReadBuildInfo),
 	})
 	stop()
 	exit(code)

@@ -1,9 +1,13 @@
 package cli
 
-// The command table. Every tool of SnapHop Maps' MCP server is one command here, named as the
-// tool with hyphens, whose flags are the tool's arguments; the service still decides what it
-// accepts. Help, the schema command and argument parsing are all read from this table, so they
-// cannot drift apart.
+// The command table. Local commands are listed here; each product's commands are built from its
+// copied tool file and its overlay (products.go). Help, the schema command and argument parsing are all
+// read from these tables, so they cannot drift apart.
+
+import (
+	"encoding/json"
+	"strings"
+)
 
 type kind string
 
@@ -13,7 +17,8 @@ const (
 	kindBool   kind = "boolean" // sent only when given, so the service's default applies
 	kindLocal  kind = "switch"  // read by this program, never sent
 
-	kindInteger  kind = "integer"  // sent as a JSON number
+	kindInteger  kind = "integer"  // sent as a JSON number, a whole one
+	kindNumber   kind = "number"   // sent as a JSON number
 	kindDuration kind = "duration" // a Go duration, such as 90s
 )
 
@@ -23,6 +28,8 @@ type flagSpec struct {
 	Kind        kind   `json:"type"`
 	Required    bool   `json:"required,omitempty"`
 	Description string `json:"description"`
+	// Schema is the argument's JSON Schema, as the product's tool file states it.
+	Schema json.RawMessage `json:"schema,omitempty"`
 }
 
 type command struct {
@@ -32,14 +39,27 @@ type command struct {
 	Description string     `json:"description"`
 	Positional  string     `json:"positional,omitempty"`
 	Flags       []flagSpec `json:"flags"`
-	NeedsKey    bool       `json:"needsApiKey"`
 	ReadOnly    bool       `json:"readOnly"`
 	Destructive bool       `json:"destructive"`
 	Example     string     `json:"example"`
 	// run is a command that is no tool call.
 	run func(*invocation) int
-	// offline is a command that reaches no service, and so reads neither --url nor --timeout.
+	// offline is a command that reaches nothing, and so reads neither the environment's addresses nor
+	// --timeout.
 	offline bool
+	// most is how many positional arguments it takes, when more than one.
+	most int
+}
+
+// positionals is how many positional arguments the command takes.
+func (c *command) positionals() int {
+	switch {
+	case c.most > 0:
+		return c.most
+	case c.Positional != "":
+		return 1
+	}
+	return 0
 }
 
 var (
@@ -47,156 +67,63 @@ var (
 		Name: "args", Kind: kindJSON,
 		Description: "The tool's whole argument object as JSON, inline, @file or - for standard input. Flags override its fields.",
 	}
-
 	yesFlag = flagSpec{
 		Name: "yes", Kind: kindLocal,
-		Description: "Confirm a destructive action: withdrawing a map.",
-	}
-	idFlag = flagSpec{
-		Name: "id", Argument: "id", Kind: kindString, Required: true,
-		Description: "The map's id, as create-map or list-maps returned it. May be given as the first positional argument instead.",
-	}
-
-	publishCreateFlag = flagSpec{
-		Name: "publish", Argument: "publish", Kind: kindBool,
-		Description: "Publish the map once created. Defaults to true; --publish=false keeps it a draft.",
-	}
-	limitFlag = flagSpec{
-		Name: "limit", Argument: "limit", Kind: kindInteger,
-		Description: "How many to return, 1 to 200. Defaults to 50.",
-	}
-	cursorFlag = flagSpec{
-		Name: "cursor", Argument: "cursor", Kind: kindString,
-		Description: "The nextCursor the previous page returned. Leave it out for the first page.",
-	}
-	publishUpdateFlag = flagSpec{
-		Name: "publish", Argument: "publish", Kind: kindBool,
-		Description: "Publish the change. Defaults to true; --publish=false only saves the draft.",
+		Description: "Confirm a tool its product calls destructive (destructiveHint: true). It guards against a slip only: it confirms nothing for a person, and the product still decides.",
 	}
 )
 
-func definitionFlags(nameRequired bool) []flagSpec {
-	return []flagSpec{
-		{Name: "name", Argument: "name", Kind: kindString, Required: nameRequired,
-			Description: "The map's name, 1 to 120 characters of plain text."},
-		{Name: "style", Argument: "style", Kind: kindString,
-			Description: "The basemap style: liberty (the default), bright, positron, dark or fiord. `snaphop-maps tools` lists what the service accepts."},
-		{Name: "markers", Argument: "markers", Kind: kindJSON,
-			Description: `The whole list of markers as a JSON array, inline, @file or -. Each is {"position": [longitude, latitude], "title": "1 to 120 characters", "description": "at most 1000 characters", "color": "#rrggbb"}; position and title are required. Longitude comes first. Text is plain, never HTML or Markdown.`},
-		{Name: "view", Argument: "view", Kind: kindJSON,
-			Description: `The opening view as a JSON object: {"center": [longitude, latitude], "zoom": 0-22, "minZoom", "maxZoom", "bounds": [west, south, east, north]}. Leave it out to open on the markers.`},
-		{Name: "controls", Argument: "controls", Kind: kindJSON,
-			Description: `The viewer's controls as a JSON object: {"navigation": true, "scale": true, "cooperativeGestures": false}.`},
-	}
-}
-
-func commands() []*command {
+// localCommands are the commands that are no product's.
+func localCommands() []*command {
 	table := []*command{
 		{
-			Name: "get-installation", Tool: "get_installation", NeedsKey: true, ReadOnly: true,
-			Summary: "What applies to every map here",
-			Description: "Returns what applies to every map on this installation: the styles a map may choose, the " +
-				"basemap a publication would use, where published maps are delivered from, and whether publication is " +
-				"configured.",
-			Flags:   []flagSpec{argsFlag},
-			Example: "snaphop-maps get-installation",
+			Name: "products", ReadOnly: true,
+			Summary: "The products this build knows",
+			Description: "Lists the products this build reaches: each one's slug, name and MCP server, and how many tools its " +
+				"copied tool file holds, for which this build has commands. A product without one has tools, call, guide " +
+				"and ping. Reads nothing remote.",
+			Example: "snaphop products",
+			run:     runProducts,
+			offline: true,
 		},
 		{
-			Name: "create-map", Tool: "create_map", NeedsKey: true,
-			Summary: "Create a map and publish it",
-			Description: "Creates a map and, unless --publish=false, publishes it. Returns the map's id and, under " +
-				"published, its page link -- the address to give a person -- and embed codes. Without a view, the map " +
-				"opens on all of its markers. If publication is refused, published is null, publicationError says " +
-				"why, the map is kept as a draft, and the exit status is 5.",
-			Flags:   append(append(definitionFlags(true), publishCreateFlag), argsFlag),
-			Example: `snaphop-maps create-map --name "Coffee in Lisbon" --markers '[{"position": [-9.1427, 38.7107], "title": "A Brasileira"}]'`,
-		},
-		{
-			Name: "list-maps", Tool: "list_maps", NeedsKey: true, ReadOnly: true,
-			Summary: "List the workspace's maps",
-			Description: "Lists the workspace's maps, oldest first: each one's id, name, active release, whether its " +
-				"draft has unpublished changes, and its marker count. Returns a page under maps; while nextCursor is " +
-				"not null, pass it as --cursor for the next page.",
-			Flags:   []flagSpec{limitFlag, cursorFlag, argsFlag},
-			Example: "snaphop-maps list-maps",
-		},
-		{
-			Name: "get-map", Tool: "get_map", NeedsKey: true, ReadOnly: true, Positional: "id",
-			Summary: "Read a map",
-			Description: "Returns one map: its draft definition, draft version, and, once published, its page link " +
-				"and embed codes. The draft is the whole map; create-map --args takes it back as it is.",
-			Flags:   []flagSpec{idFlag, argsFlag},
-			Example: "snaphop-maps get-map MAP_ID",
-		},
-		{
-			Name: "update-map", Tool: "update_map", NeedsKey: true, Positional: "id",
-			Summary: "Change a map and publish it",
-			Description: "Replaces the fields given -- name, style, view, controls or the whole list of markers -- in " +
-				"the map's draft, keeps the rest, and unless --publish=false publishes it. New markers without a new " +
-				"view get a view that shows them. Every embed and the page link show the new release within about a " +
-				"minute. If publication is refused, publicationError says why and the exit status is 5.",
-			Flags:   append(append([]flagSpec{idFlag}, definitionFlags(false)...), publishUpdateFlag, argsFlag),
-			Example: `snaphop-maps update-map MAP_ID --style positron`,
-		},
-		{
-			Name: "publish-map", Tool: "publish_map", NeedsKey: true, Positional: "id",
-			Summary: "Publish a map's draft",
-			Description: "Publishes the map's current draft as its next release. Every embed and the page link show it " +
-				"within about a minute. Publishing takes 5 to 10 seconds.",
-			Flags:   []flagSpec{idFlag, argsFlag},
-			Example: "snaphop-maps publish-map MAP_ID",
-		},
-		{
-			Name: "list-releases", Tool: "list_releases", NeedsKey: true, ReadOnly: true, Positional: "id",
-			Summary: "List a map's releases",
-			Description: "Lists every release the map was published as, newest first: each one's number, state, style " +
-				"and when it was published and last made live. Returns a page under releases; while nextCursor is not " +
-				"null, pass it as --cursor for the next page.",
-			Flags:   []flagSpec{idFlag, limitFlag, cursorFlag, argsFlag},
-			Example: "snaphop-maps list-releases MAP_ID",
-		},
-		{
-			Name: "rollback-map", Tool: "rollback_map", NeedsKey: true, Positional: "id",
-			Summary: "Make an earlier release live again",
-			Description: "Makes an earlier release of the map live again: its page link and every embed show it within " +
-				"about a minute. The draft is left as it is. Returns the release now live. It is refused if another " +
-				"release went live since the one --expected-active names, which defaults to the one live now.",
+			Name: "auth", Positional: "action",
+			Summary: "Keep a token, see which would be sent, or forget it",
+			Description: "`auth login --with-token --workspace ws_...` reads a SnapHop API token from standard input and keeps " +
+				"it for that workspace, in the system keychain where one can be reached and otherwise in a file only you " +
+				"can read, bound to the control plane it is for. Browser sign-in comes with the control plane's flow for " +
+				"it. `auth status` says which token a command would send and where it comes from, never the token. " +
+				"`auth logout` revokes the kept token and forgets it.",
 			Flags: []flagSpec{
-				idFlag,
-				{Name: "release", Argument: "release", Kind: kindInteger, Required: true,
-					Description: "The number of the release to make live, as list-releases gave it."},
-				{Name: "expected-active", Argument: "expectedActive", Kind: kindInteger,
-					Description: "The release you expect to be live now; the rollback is refused if another is. Defaults to the one live when it is called."},
-				argsFlag,
+				{Name: "with-token", Kind: kindLocal, Description: "For login: read the token from standard input, one line."},
 			},
-			Example: "snaphop-maps rollback-map MAP_ID --release 1",
+			Example: "snaphop auth status",
+			run:     runAuth,
 		},
 		{
-			Name: "withdraw-map", Tool: "withdraw_map", NeedsKey: true, Destructive: true, Positional: "id",
-			Summary: "Take a map down for good",
-			Description: "Takes a map down for good: its page link and every embed stop showing it, and it leaves the " +
-				"workspace. It cannot be undone, so it needs --yes.",
-			Flags:   []flagSpec{idFlag, yesFlag, argsFlag},
-			Example: "snaphop-maps withdraw-map MAP_ID --yes",
+			Name: "workspace", Positional: "action", most: 2,
+			Summary: "List the workspaces with kept tokens, or choose one",
+			Description: "`workspace list` lists the workspaces this program keeps a token for, and which is active. " +
+				"`workspace use ws_...` makes one active: its token is the one commands send. A token from the " +
+				"environment always wins over a kept one.",
+			Example: "snaphop workspace list",
+			run:     runWorkspace,
+			offline: true,
 		},
 		{
-			Name: "list-activity", Tool: "list_activity", NeedsKey: true, ReadOnly: true,
-			Summary: "The workspace's recent activity",
-			Description: "Lists the workspace's events of the last month, newest first: what was done, to what, by " +
-				"whom, and when. Returns a page under events; while nextCursor is not null, pass it as --cursor for " +
-				"the next page.",
-			Flags:   []flagSpec{limitFlag, cursorFlag, argsFlag},
-			Example: "snaphop-maps list-activity",
-		},
-		{
-			Name: "call", Positional: "tool", NeedsKey: true,
-			Summary: "Call any tool by name with JSON arguments",
-			Description: "Calls one tool of the service by its MCP name with --args as its arguments, and answers as the " +
-				"named commands do. For a tool this build has no command for yet; `snaphop-maps tools` lists them all. " +
-				"It sends the API token as the named commands do.",
-			Flags:   []flagSpec{argsFlag, yesFlag},
-			Example: `snaphop-maps call get_map --args '{"id": "MAP_ID"}'`,
-			run:     runCall,
+			Name: "verify-release", Positional: "directory",
+			Summary: "Check a downloaded release's signature and files",
+			Description: "Checks a release downloaded into DIRECTORY: the ML-DSA-65 signature over release-manifest.txt, " +
+				"with a key this build trusts, then that the manifest names the release asked for and the SHA256SUMS " +
+				"beside it, then every file SHA256SUMS lists that is there. It refuses a release older than this " +
+				"program unless given --allow-older.",
+			Flags: []flagSpec{
+				{Name: "tag", Kind: kindString, Description: "The release to expect, such as v0.10.0. Without it, any release as new as this program."},
+				{Name: "allow-older", Kind: kindLocal, Description: "Accept a release older than this program."},
+			},
+			Example: "snaphop verify-release ~/Downloads/snaphop-v0.10.0 --tag v0.10.0",
+			run:     runVerifyRelease,
+			offline: true,
 		},
 		{
 			Name: "skill", Positional: "action",
@@ -215,61 +142,31 @@ func commands() []*command {
 				{Name: "output", Kind: kindString,
 					Description: "For pack: the zip file to write. Defaults to " + defaultSkillZip + "."},
 			},
-			Example: "snaphop-maps skill install --client claude",
+			Example: "snaphop skill install --client claude",
 			run:     runSkill,
 			offline: true,
 		},
 		{
-			Name: "tools", ReadOnly: true,
-			Summary:     "List the service's tools and their JSON Schemas",
-			Description: "Answers the MCP server's tools/list: every tool, its description and the JSON Schema of its arguments, as the service states them now.",
-			Example:     "snaphop-maps tools",
-			run:         rpcCommand("tools/list"),
-		},
-		{
-			Name: "guide", ReadOnly: true,
-			Summary:     "The service's own instructions for agents",
-			Description: "Answers the MCP server's initialize: its protocol version, name and the instructions it gives every agent, with this installation's limits.",
-			Example:     "snaphop-maps guide",
-			run:         rpcCommand("initialize"),
-		},
-		{
-			Name: "ping", ReadOnly: true,
-			Summary:     "Check that the service answers",
-			Description: "Sends the MCP server a ping. Answers {} when the service is reachable.",
-			Example:     "snaphop-maps ping",
-			run:         rpcCommand("ping"),
-		},
-		{
-			Name: "credentials", ReadOnly: true,
-			Summary: "Show which API token would be sent, never the token itself",
-			Description: "Answers the service and its MCP endpoint, and where the API token a command would send comes from: " +
-				"flag for --api-key, token for $SNAPHOP_TOKEN, or none. The token itself is never shown. snaphop auth status, " +
-				"in snaphop-cli, replaces it.",
-			Example: "snaphop-maps credentials",
-			run:     runCredentials,
-		},
-		{
 			Name: "schema", ReadOnly: true,
 			Summary:     "Describe this program as JSON",
-			Description: "Answers this program's commands, flags, environment, output and exit statuses as one JSON document, for an agent to read instead of the help.",
-			Example:     "snaphop-maps schema",
+			Description: "Answers this program's products, commands, flags, environment, output and exit statuses as one JSON document, for an agent to read instead of the help.",
+			Example:     "snaphop schema",
 			run:         runSchema,
 			offline:     true,
 		},
 		{
 			Name: "version", ReadOnly: true,
-			Summary:     "This program's version",
-			Description: "Answers this program's version and the MCP protocol version it speaks.",
-			Example:     "snaphop-maps version",
+			Summary:     "This program's version, and what it was built from",
+			Description: "Answers this program's version, the MCP protocol version it speaks, and for each product with a copied tool file the product's commit and the file's SHA-256.",
+			Example:     "snaphop version",
 			run:         runVersion,
 			offline:     true,
 		},
 		{
-			Name: "help", ReadOnly: true, Positional: "command",
-			Summary:     "Help for the program or one command",
-			Description: "Explains the program, or with a command's name that command, in text.",
-			Example:     "snaphop-maps help create-map",
+			Name: "help", ReadOnly: true, Positional: "topic", most: 2,
+			Summary:     "Help for the program, a product or one command",
+			Description: "Explains the program, or with a product's slug that product, or with a product and a command, or a command of its own, that command, in text.",
+			Example:     "snaphop help maps create-map",
 			run:         runHelp,
 			offline:     true,
 		},
@@ -282,16 +179,35 @@ func commands() []*command {
 	return table
 }
 
-// globalFlags are taken by every command.
+// lookup finds a local command by its name.
+func lookup(name string) *command {
+	for _, cmd := range localCommands() {
+		if cmd.Name == name {
+			return cmd
+		}
+	}
+	return nil
+}
+
+// globalFlags are taken by every command, before or after its name.
 var globalFlags = []flagSpec{
 	{Name: "url", Kind: kindString,
-		Description: "SnapHop Maps' MCP server. Defaults to $SNAPHOP_MAPS_URL, then " + DefaultURL + ". An address with a path, such as " + DefaultURL + ", is the MCP server itself; a bare one is a SnapHop Maps plane, whose MCP server is at /mcp. Plain http is refused except to this machine, and " + LegacyURL + " is refused: it serves no MCP server since 2026-12-01."},
-	{Name: "api-key", Kind: kindString,
-		Description: "The API token to send, in place of $SNAPHOP_TOKEN, to the service --url names. A flag reaches shell history and the list of processes, so every use warns: prefer $SNAPHOP_TOKEN. No SnapHop Maps API key works any more."},
+		Description: "The product's MCP server, for this command alone. A token from the environment or a kept one is never sent to it unless it is the address that token is for; give $SNAPHOP_MCP_URL to reach another control plane. Plain http is refused except to this machine."},
+	{Name: "workspace", Kind: kindString,
+		Description: "The workspace whose kept token to send, as ws_..., for this command alone. A token from the environment wins over it."},
 	{Name: "timeout", Kind: kindDuration,
-		Description: "How long to wait for an answer, as a Go duration. Defaults to 60s; a publication takes 5 to 10 seconds."},
+		Description: "How long to wait for an answer, as a Go duration. Defaults to 60s."},
 	{Name: "pretty", Kind: kindLocal,
 		Description: "Indent the JSON written to standard output. Standard error keeps one JSON document per line."},
+}
+
+// globalFlagNames are the global flags, as help names them.
+func globalFlagNames() string {
+	var names []string
+	for _, spec := range globalFlags {
+		names = append(names, "--"+spec.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 type environmentVariable struct {
@@ -300,8 +216,12 @@ type environmentVariable struct {
 }
 
 var environment = []environmentVariable{
-	{"SNAPHOP_MAPS_URL", "The service, when --url is not given."},
-	{"SNAPHOP_TOKEN", "A SnapHop API token from " + DashboardURL + ", sh_ and the rest, scoped to one workspace. Sent as an Authorization bearer header, and only to $SNAPHOP_MAPS_URL's service, or " + DefaultURL + " when that is not set: never to another that --url names."},
+	{"SNAPHOP_AGENT_SESSION", "On a contained VM (control plane ADR 0066), the agent's ses_ session. Commands then send it as the SnapHop-Agent-Session header and no token, to $SNAPHOP_MCP_URL, the host's proxy, which adds the token. Refused without $SNAPHOP_MCP_URL."},
+	{"SNAPHOP_TOKEN_COMMAND", "A program that prints one token, as a JSON array of its path and arguments, such as [\"snaphop-agent-key\", \"token\", \"--grant\", \"agr_...\"]. Run directly, with no shell, once per command, for at most 10 seconds; its output is read up to 4 KiB and its standard error is discarded."},
+	{"SNAPHOP_TOKEN", "A SnapHop API token from " + DashboardURL + ", sh_ and the rest, for one workspace. Sent as an Authorization bearer header, only to the addresses the environment names."},
+	{"SNAPHOP_MCP_URL", "Another control plane's MCP host, such as a local one, in place of " + DefaultMCPURL + "; a product's server is its address and /<product>. A kept token for " + DefaultMCPURL + " is never sent to it."},
+	{"SNAPHOP_API_URL", "That control plane's API, in place of " + DefaultAPIURL + ", for auth logout. With $SNAPHOP_MCP_URL set and this not, nothing goes to " + DefaultAPIURL + "."},
+	{"SNAPHOP_MAPS_URL", "SnapHop Maps' MCP server alone, as snaphop-maps 0.9.0 read it, until the snaphop-maps alias goes (2027-06-30): an address with a path is the server, and a bare one a Maps plane, whose server is at /mcp. It wins over $SNAPHOP_MCP_URL for maps."},
 }
 
 type exitStatus struct {
@@ -316,17 +236,19 @@ const (
 	exitRefused     = 3
 	exitTransport   = 4
 	exitUnpublished = 5
-	exitNotSaved    = 6
+	exitNotKept     = 6
 	exitUnwritten   = 7
+	exitProposed    = 8
 )
 
 var exitStatuses = []exitStatus{
 	{exitOK, "Done. Standard output holds the answer."},
-	{exitFailure, "This program could not do its own part, such as reading standard input. Nothing was sent."},
-	{exitUsage, "The command line is wrong or incomplete. Nothing was sent. error.code says what to change."},
-	{exitRefused, "The service refused the request and changed nothing. error.code is the service's code, or REFUSED when it gave none, and error.hint the next step."},
+	{exitFailure, "This program could not do its own part, such as reading standard input, running $SNAPHOP_TOKEN_COMMAND, reading a kept token or verifying a release. Nothing was sent."},
+	{exitUsage, "The command line or the environment is wrong or incomplete. Nothing was sent. error.code says what to change."},
+	{exitRefused, "The service refused the request and changed nothing. error.code is the service's code, or REFUSED when it gave none, and error.hint the next step. PERSON_REQUIRED means only a person can do it, on dash."},
 	{exitTransport, "The exchange failed. Unless error.outcomeKnown is true, the request may have been carried out; error.hint says what to check before repeating it."},
-	{exitUnpublished, "The map was saved but its publication was refused. Standard output holds the map, with publicationError."},
-	{exitNotSaved, "Not used since 0.9.0, which keeps no key. It meant a new SnapHop Maps API key that was issued but not kept."},
+	{exitUnpublished, "SnapHop Maps only: the map was saved but its publication was refused. Standard output holds the map, with publicationError."},
+	{exitNotKept, "auth login received a token but could not keep it. It was revoked if error.revoked is true; sign in again."},
 	{exitUnwritten, "The answer could not be written to standard output, although the command did its part. error.hint says what became of it, such as whether the request was carried out."},
+	{exitProposed, "Proposed: nothing is applied until a person confirms it on dash. Standard output holds the product's answer, with its link, for the agent to give the person. Do not repeat the request."},
 }
