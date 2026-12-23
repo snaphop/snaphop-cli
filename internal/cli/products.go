@@ -260,7 +260,7 @@ func (inv *invocation) legacy(source string) *Problem {
 func serviceURL(raw, source string) (string, error) {
 	// An address with credentials or a query may hold a secret, so an error names only where it came from.
 	named := fmt.Sprintf("%s %q", source, raw)
-	if strings.ContainsAny(raw, "@?") {
+	if strings.ContainsAny(raw, "@?#") {
 		named = source
 	}
 	u, err := url.Parse(raw)
@@ -270,6 +270,13 @@ func serviceURL(raw, source string) (string, error) {
 	scheme := strings.ToLower(u.Scheme)
 	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (scheme != "https" && scheme != "http") {
 		return "", fmt.Errorf("%s is not an http(s) address of a service, without credentials, query or fragment", named)
+	}
+	// No SnapHop address needs a host outside ASCII, and one that Go's resolver would fold into another,
+	// such as a fullwidth dot or letter, would get past every check of the host by name.
+	for _, b := range []byte(u.Hostname()) {
+		if b >= 0x80 {
+			return "", fmt.Errorf("%s names a host with characters outside ASCII; give its ASCII (punycode) form", named)
+		}
 	}
 	if scheme == "http" && !loopback(u.Hostname()) {
 		return "", fmt.Errorf("%s is plain http to another machine, which would send a token unencrypted", named)

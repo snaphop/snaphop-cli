@@ -20,8 +20,8 @@ type keychain interface {
 }
 
 const (
-	// keychainService and keychainLabel name a kept token's item; its account is its workspace and
-	// control plane.
+	// keychainService and keychainLabel name a kept token's item; its account is its workspace, MCP
+	// host and API.
 	keychainService = "snaphop-cli"
 	keychainLabel   = "SnapHop CLI token"
 	// macSecurity is macOS's keychain command line, at its fixed path, never one PATH finds.

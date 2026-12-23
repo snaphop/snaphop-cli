@@ -29,7 +29,10 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with: {go-version-file: go.mod, cache: true}
+      # Ubuntu 26.04's OpenSSL is 3.5, so the test that signs a release with it must run, not skip.
       - run: make check
+        env:
+          SNAPHOP_REQUIRE_OPENSSL_TEST: "1"
       - name: Dependency vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       # Cross-compiles every release platform, which were six jobs of their own: Go builds each from

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,6 +158,7 @@ type harness struct {
 	timeout  time.Duration
 	keys     []string
 	version  string
+	exposed  func(fs.FileMode) bool
 }
 
 func newHarness(t *testing.T, s *service) *harness {
@@ -215,6 +217,7 @@ func (h *harness) env(args []string, stdout, stderr io.Writer) Env {
 		program:        h.program,
 		programTimeout: h.timeout,
 		lockWait:       time.Second,
+		exposed:        h.exposed,
 		releaseKeys:    h.keys,
 		now:            func() time.Time { return time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC) },
 	}

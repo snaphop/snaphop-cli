@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -66,8 +67,10 @@ type Env struct {
 	program        programRunner
 	programTimeout time.Duration
 	lockWait       time.Duration
-	releaseKeys    []string
-	now            func() time.Time
+	// exposed is the credentials file's rule for a file others may read; nil is this system's.
+	exposed     func(fs.FileMode) bool
+	releaseKeys []string
+	now         func() time.Time
 }
 
 // Problem is a failure reported to the caller as {"error": Problem}, or a warning as {"warning": Problem}.

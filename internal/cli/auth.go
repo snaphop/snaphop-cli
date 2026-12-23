@@ -177,7 +177,7 @@ func (inv *invocation) tokenCommand(raw string) (string, *Problem, int) {
 // store is the file that records kept tokens.
 func (inv *invocation) store() (credentials.Store, error) {
 	path, err := credentials.DefaultPath(inv.env.ConfigDir)
-	return credentials.Store{Path: path, Wait: inv.env.lockWait}, err
+	return credentials.Store{Path: path, Wait: inv.env.lockWait, Exposed: inv.env.exposed}, err
 }
 
 // state reads what is kept, and says so when the file could be read by others and was made private.
@@ -242,8 +242,22 @@ func (inv *invocation) secret(kept credentials.Token) (string, *Problem) {
 	return token, nil
 }
 
-// account names a kept token in the keychain: its workspace and its control plane.
-func account(kept credentials.Token) string { return kept.Workspace + "@" + kept.MCPURL }
+// account names a kept token in the keychain: its workspace, its MCP host and its API, as Find matches
+// a kept token, so that no two kept tokens share an item, and a token read from an item is always
+// the one kept for the API it is sent to. A space separates them, which no address serviceURL gives
+// holds. An item named as builds before this one named it, WORKSPACE@MCP-URL, is never read.
+func account(kept credentials.Token) string {
+	return kept.Workspace + "@" + kept.MCPURL + " api=" + kept.APIURL
+}
+
+// removeCopy removes a kept token's item from the keychain, and warns when that fails, since the
+// token may then still be read there by any program of this user.
+func (inv *invocation) removeCopy(chain keychain, kept credentials.Token) {
+	if err := chain.remove(inv.ctx, account(kept)); err != nil {
+		inv.warn(Problem{Code: "KEYCHAIN_COPY_NOT_REMOVED", Message: "The token's item in " + chain.name() + " could not be removed: " + err.Error() + ".",
+			Hint: "Remove the item named \"" + account(kept) + "\" of the service " + keychainService + " yourself, with your system's keychain tool."})
+	}
+}
 
 func runAuth(inv *invocation) int {
 	action := ""
@@ -302,6 +316,7 @@ func authLogin(inv *invocation) int {
 	if chain != nil {
 		// A keychain's command line may say it kept what it did not, so the token is read back.
 		err := chain.store(inv.ctx, account(kept), token)
+		stored := err == nil
 		if err == nil {
 			var back string
 			if back, err = chain.load(inv.ctx, account(kept)); err == nil && back != token {
@@ -312,8 +327,13 @@ func authLogin(inv *invocation) int {
 			kept.Storage = chain.name()
 		} else {
 			// Whatever the keychain may hold for the account is removed, so that no copy is left
-			// where auth logout would not look.
-			_ = chain.remove(inv.ctx, account(kept))
+			// where auth logout would not look. A store that failed may have left nothing to remove,
+			// so only a failed removal after a store that succeeded is reported.
+			if stored {
+				inv.removeCopy(chain, kept)
+			} else {
+				_ = chain.remove(inv.ctx, account(kept))
+			}
 			why = chain.name() + " did not keep it: " + err.Error()
 		}
 	}
@@ -334,7 +354,7 @@ func authLogin(inv *invocation) int {
 	}
 	if err != nil {
 		if kept.Storage != credentials.StorageFile {
-			_ = chain.remove(inv.ctx, account(kept))
+			inv.removeCopy(chain, kept)
 		}
 		revoked, _ := inv.revoke(pl.api, token)
 		inv.report(Problem{Code: "TOKEN_NOT_KEPT", Message: "The token could not be kept: " + err.Error() + ".", Revoked: &revoked,
@@ -358,6 +378,11 @@ func authLogin(inv *invocation) int {
 }
 
 // previous is the token kept before for this workspace and plane, if any, or why it cannot be read.
+// It is read without holding the file's lock, since the keychain item it may be in is replaced
+// outside the lock: two logins for the same workspace at once may each revoke this token, and leave
+// the token of the one whose item was overwritten unrevoked. That needs a person to sign in twice at
+// the same moment, and the token left is no longer kept anywhere and expires on its own, within a day
+// by default.
 func (inv *invocation) previous(kept credentials.Token) (string, string) {
 	store, err := inv.store()
 	var state credentials.State
@@ -447,7 +472,7 @@ func authLogout(inv *invocation) int {
 	}
 	chain, _ := inv.keychain()
 	if kept.Storage != credentials.StorageFile && chain != nil && chain.name() == kept.Storage {
-		_ = chain.remove(inv.ctx, account(*kept))
+		inv.removeCopy(chain, *kept)
 	}
 	store, err := inv.store()
 	if err == nil {

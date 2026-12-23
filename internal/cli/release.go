@@ -108,10 +108,6 @@ func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
 	tag := fields["tag"]
 	// Only a build of a tagged release knows which releases are older than itself.
 	olderChecked := tagShape.MatchString(inv.env.Version) && !inv.on("allow-older")
-	if !tagShape.MatchString(inv.env.Version) {
-		inv.warn(Problem{Code: "OLDER_NOT_CHECKED", Message: "This build, " + inv.env.Version + ", is not a tagged release, so it cannot tell whether " + tag + " is older than the release you have.",
-			Hint: "Give --tag with the release you meant to download, or run verify-release from a tagged release of snaphop."})
-	}
 	switch {
 	case want != "" && tag != want:
 		return nil, verificationFailed{"WRONG_RELEASE", "The manifest is signed for " + tag + ", not " + want + "."}
@@ -157,6 +153,13 @@ func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
 	}
 	if len(checked) == 0 {
 		return nil, verificationFailed{"NOTHING_CHECKED", "No file SHA256SUMS lists is in the directory, so nothing downloaded was checked."}
+	}
+	// A release that verified, from a build that cannot tell an older one, asked for by no --tag, may
+	// be an older release than meant: that is said. --tag names the release, and --allow-older accepts
+	// any.
+	if !tagShape.MatchString(inv.env.Version) && want == "" && !inv.on("allow-older") {
+		inv.warn(Problem{Code: "OLDER_NOT_CHECKED", Message: "This build, " + inv.env.Version + ", is not a tagged release, so it could not check that " + tag + " is not older than the one you meant.",
+			Hint: "Run it again with --tag and the release you meant, such as --tag " + tag + " if that is the one."})
 	}
 	return map[string]any{"verified": true, "tag": tag, "commit": fields["commit"], "algorithm": fields["algorithm"],
 		"keySha256": fields["key-sha256"], "checked": checked, "missing": missing, "olderChecked": olderChecked}, nil

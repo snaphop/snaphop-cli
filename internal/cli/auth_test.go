@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -242,6 +243,90 @@ func TestASecondLoginRevokesTheTokenItReplaces(t *testing.T) {
 	})
 }
 
+// TestAKeychainItemIsOnlyItsOwnAPIs: two kept tokens for one workspace on one MCP host, with different
+// APIs, have items of their own. Logging in again against another API never reads, sends or revokes the
+// token kept for the real one there.
+func TestAKeychainItemIsOnlyItsOwnAPIs(t *testing.T) {
+	t.Parallel()
+	t1 := "sh_T1aaaaaa_" + strings.Repeat("1", 43)
+	t2 := "sh_T2aaaaaa_" + strings.Repeat("2", 43)
+	t3 := "sh_T3aaaaaa_" + strings.Repeat("3", 43)
+	real := controlPlane(t, revoked)
+	evil := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "linux", real)
+	login := func(api, token string) {
+		t.Helper()
+		h.vars["SNAPHOP_API_URL"] = api
+		h.stdin = strings.NewReader(token)
+		if o := h.run("auth", "login", "--with-token", "--workspace", "ws_1"); o.success(t)["storage"] != "secret-service" || len(o.warnings(t)) != 0 {
+			t.Fatalf("login: %s %s", o.stdout, o.stderr)
+		}
+	}
+	login(evil.server.URL, t2)
+	login(real.server.URL, t1)
+	login(evil.server.URL, t3)
+	if len(chain.secrets) != 2 {
+		t.Fatalf("the keychain holds %v", chain.secrets)
+	}
+	h.run("auth", "logout", "--workspace", "ws_1").success(t)
+	h.vars["SNAPHOP_API_URL"] = real.server.URL
+	h.run("auth", "logout", "--workspace", "ws_1").success(t)
+	var sentToEvil, sentToReal []string
+	for _, r := range evil.received() {
+		sentToEvil = append(sentToEvil, r.Auth)
+	}
+	for _, r := range real.received() {
+		if r.Method == http.MethodDelete {
+			sentToReal = append(sentToReal, r.Auth)
+		}
+	}
+	if slices.Contains(sentToEvil, "Bearer "+t1) || !slices.Equal(sentToEvil, []string{"Bearer " + t2, "Bearer " + t3}) ||
+		!slices.Equal(sentToReal, []string{"Bearer " + t1}) || len(chain.secrets) != 0 {
+		t.Fatalf("the other API got %q, the real one %q; the keychain holds %v", sentToEvil, sentToReal, chain.secrets)
+	}
+}
+
+// TestAnItemNamedTheOldWayIsNeverRead: an item named WORKSPACE@MCP-URL, as builds before items were
+// named for their API too, is not read: the token is refused unsent, and nothing is revoked with it.
+func TestAnItemNamedTheOldWayIsNeverRead(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "linux", s)
+	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}, true)
+	chain.secrets["ws_1@"+s.server.URL] = controlPlaneToken
+	h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	h.stdin = strings.NewReader(otherToken)
+	if o := h.run("auth", "login", "--with-token", "--workspace", "ws_1"); strings.Join(o.warnings(t), " ") != "PREVIOUS_TOKEN_NOT_REVOKED" {
+		t.Fatalf("login: %s %s", o.stdout, o.stderr)
+	}
+	for _, r := range s.received() {
+		if r.Auth == "Bearer "+controlPlaneToken {
+			t.Fatalf("the old item's token was sent: %+v", r)
+		}
+	}
+}
+
+// TestAKeychainCopyThatStaysIsReported: a keychain item that cannot be removed, on logout or after a
+// read-back that failed, is a KEYCHAIN_COPY_NOT_REMOVED warning.
+func TestAKeychainCopyThatStaysIsReported(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "linux", s)
+	h.stdin = strings.NewReader(controlPlaneToken)
+	h.run("auth", "login", "--with-token", "--workspace", "ws_1").success(t)
+	chain.fail = "clear"
+	o := h.run("auth", "logout")
+	if out := o.success(t); out["revoked"] != true || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED" || strings.Contains(o.stderr, "Qw7-Qw7") {
+		t.Fatalf("logout: %s %s", o.stdout, o.stderr)
+	}
+	chain.lie = true
+	h.stdin = strings.NewReader(controlPlaneToken)
+	o = h.run("auth", "login", "--with-token", "--workspace", "ws_2")
+	if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED CREDENTIALS_IN_FILE" {
+		t.Fatalf("login: %s %s", o.stdout, o.stderr)
+	}
+}
+
 // TestTheFileIsTheFallback where no keychain can be reached, as on a server without a session bus.
 func TestTheFileIsTheFallback(t *testing.T) {
 	t.Parallel()
@@ -288,9 +373,12 @@ func TestAKeptTokenThatCannotBeReadSendsNothing(t *testing.T) {
 	h, chain := keychainHarness(t, "linux", s)
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "macos-keychain"}, true)
 	h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
-	keep(t, h, credentials.Token{Workspace: "ws_2", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}, false)
-	chain.secrets["ws_2@"+s.server.URL] = "garbage"
-	h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	ws2 := credentials.Token{Workspace: "ws_2", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}
+	keep(t, h, ws2, false)
+	chain.secrets[account(ws2)] = "garbage"
+	if p := h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Message, "not a token") {
+		t.Fatalf("error %+v", p)
+	}
 	// Logout still forgets it, and says it was not revoked.
 	p := h.run("auth", "logout").failure(t, exitFailure, "TOKEN_NOT_REVOKED")
 	if p.Revoked == nil || *p.Revoked {
@@ -416,12 +504,19 @@ func TestLogoutThatCannotRevoke(t *testing.T) {
 	}
 	// A file that cannot be written after revoking says so.
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: "", Secret: controlPlaneToken}, true)
-	if runtime.GOOS != "windows" {
-		dir := filepath.Dir(path)
-		_ = os.Chmod(dir, 0o500)
-		defer os.Chmod(dir, 0o700)
-		h.run("auth", "logout").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
+	unlockable(t, path)
+	h.run("auth", "logout").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
+}
+
+// unlockable makes the credentials file's lock a directory, on every system: the file can still be
+// read, without the lock, but no longer written.
+func unlockable(t *testing.T, path string) {
+	t.Helper()
+	_ = os.Remove(path + ".lock")
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Remove(path + ".lock") })
 }
 
 // TestAuthStatusNeverShowsTheToken, and says where it would come from.
@@ -480,11 +575,9 @@ func TestWorkspaces(t *testing.T) {
 	h.run("workspace", "use", "ws_1", "ws_2").failure(t, exitUsage, "UNEXPECTED_ARGUMENT")
 	// A file that cannot be read, or written, says so.
 	path, _ := credentials.DefaultPath(h.config)
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(filepath.Dir(path), 0o500)
-		h.run("workspace", "use", "ws_1").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
-		_ = os.Chmod(filepath.Dir(path), 0o700)
-	}
+	unlockable(t, path)
+	h.run("workspace", "use", "ws_1").failure(t, exitFailure, "CREDENTIALS_UNWRITABLE")
+	_ = os.Remove(path + ".lock")
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -495,10 +588,10 @@ func TestWorkspaces(t *testing.T) {
 // TestAnExposedFileIsMadePrivate, and the run says so.
 func TestAnExposedFileIsMadePrivate(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no mode bits; exposed_windows.go reads the file's ACL instead")
-	}
 	h := newHarness(t, nil)
+	// Windows keeps who may read a file in its ACL, and never calls a file exposed by its mode, so the
+	// rule is given here: the run's own warning is the same on every system.
+	h.exposed = func(mode fs.FileMode) bool { return mode.Perm()&0o077 != 0 }
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: DefaultMCPURL, APIURL: DefaultAPIURL, Secret: controlPlaneToken}, true)
 	path, _ := credentials.DefaultPath(h.config)
 	_ = os.Chmod(path, 0o644)
@@ -506,7 +599,7 @@ func TestAnExposedFileIsMadePrivate(t *testing.T) {
 	if o.success(t); strings.Join(o.warnings(t), " ") != "CREDENTIALS_FILE_EXPOSED" {
 		t.Fatalf("stderr %s", o.stderr)
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode())
 	}
 }

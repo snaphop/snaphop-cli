@@ -297,7 +297,7 @@ func TestLocalRefusalsSendNothing(t *testing.T) {
 // since what it carries may be a password or a key; one without them is, so its mistake can be seen.
 func TestABadAddressHidesItsSecrets(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"https://u:pw-secret@x/maps", "https://x/maps?key=pw-secret", "http://u:pw-secret@[::1", "ftp://u:pw-secret@x", "http://pw-secret@example.com"} {
+	for _, raw := range []string{"https://u:pw-secret@x/maps", "https://x/maps?key=pw-secret", "https://x/maps#pw-secret", "http://u:pw-secret@[::1", "ftp://u:pw-secret@x", "http://pw-secret@example.com"} {
 		_, h := mapsHarness(t, never(t))
 		o := h.maps("list-maps", "--url", raw)
 		if p := o.failure(t, exitUsage, "INVALID_URL"); strings.Contains(o.stdout+o.stderr, "pw-secret") || !strings.HasPrefix(p.Message, "--url is") {
@@ -307,6 +307,23 @@ func TestABadAddressHidesItsSecrets(t *testing.T) {
 	_, h := mapsHarness(t, never(t))
 	if p := h.maps("list-maps", "--url", "ftp://x").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, `"ftp://x"`) {
 		t.Fatalf("message %q", p.Message)
+	}
+}
+
+// TestAHostOutsideASCIIIsRefused: a host that Go's resolver would fold into a SnapHop host, with a
+// fullwidth letter or another script's dot, is refused wherever an address is given, so that no check
+// of the host by name is bypassed, and an agent session never reaches the control plane that way.
+func TestAHostOutsideASCIIIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"https://mcp.snaphop.\uff41\uff49", "https://mcp.snaphop.ai\u3002", "https://mcp\uff0esnaphop.ai", "https://mcp.snaphop\uff61ai",
+		"https://mcp.snaphop.%EF%BD%81i"} {
+		_, h := mapsHarness(t, never(t))
+		if p := h.maps("list-maps", "--url", raw+"/maps").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "outside ASCII") {
+			t.Fatalf("%s: %+v", raw, p)
+		}
+		h = newHarness(t, nil)
+		h.vars["SNAPHOP_AGENT_SESSION"], h.vars["SNAPHOP_MCP_URL"] = "ses_abcdefgh", raw
+		h.maps("list-maps").failure(t, exitUsage, "INVALID_URL")
 	}
 }
 

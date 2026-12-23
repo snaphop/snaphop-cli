@@ -117,14 +117,24 @@ func TestVerifyRelease(t *testing.T) {
 	if out := harness(signer.pem).run("verify-release", older, "--allow-older").success(t); out["olderChecked"] != false {
 		t.Fatalf("verified %v", out)
 	}
-	// A build that is no tagged release cannot tell an older release, and says so.
+	// A build that is no tagged release cannot tell an older release, and says so, unless --tag names
+	// the release or the release is refused anyway.
 	for _, version := range []string{"dev", "v0.10.1-0.20261223090000-0123456789ab", "v0.10.0-3-g54e1e6f"} {
 		dev := harness(signer.pem)
 		dev.version = version
 		o := dev.run("verify-release", older)
-		if out := o.success(t); out["olderChecked"] != false || strings.Join(o.warnings(t), " ") != "OLDER_NOT_CHECKED" || !strings.Contains(o.stderr, version) {
+		if out := o.success(t); out["olderChecked"] != false || strings.Join(o.warnings(t), " ") != "OLDER_NOT_CHECKED" || !strings.Contains(o.stderr, version) ||
+			!strings.Contains(o.stderr, "--tag v0.9.9") {
 			t.Fatalf("%s: %s %s", version, o.stdout, o.stderr)
 		}
+		if o := dev.run("verify-release", older, "--tag", "v0.9.9"); o.success(t)["olderChecked"] != false || len(o.warnings(t)) != 0 {
+			t.Fatalf("%s with --tag: %s", version, o.stderr)
+		}
+		write(t, older, "stray", "x")
+		if o := dev.run("verify-release", older); o.code != exitFailure || strings.Contains(o.stderr, "OLDER_NOT_CHECKED") {
+			t.Fatalf("%s refused: %s", version, o.stderr)
+		}
+		_ = os.Remove(filepath.Join(older, "stray"))
 	}
 }
 
@@ -295,19 +305,27 @@ func TestALinkOutOfTheReleaseIsNotFollowed(t *testing.T) {
 // signed under another context does not. It runs only where such an openssl is on PATH.
 func TestAnOpenSSLSignatureVerifies(t *testing.T) {
 	t.Parallel()
+	// $SNAPHOP_REQUIRE_OPENSSL_TEST=1, as CI sets where its OpenSSL is 3.5 or later, makes a skip a failure.
+	skip := t.Skipf
+	if os.Getenv("SNAPHOP_REQUIRE_OPENSSL_TEST") == "1" {
+		skip = t.Fatalf
+	}
 	openssl, err := exec.LookPath("openssl")
 	if err != nil {
-		t.Skip("openssl is not on PATH")
+		skip("openssl is not on PATH")
+		return
 	}
 	version, _ := exec.Command(openssl, "version").Output()
 	match := regexp.MustCompile(`^OpenSSL (\d+)\.(\d+)`).FindSubmatch(version)
 	if match == nil {
-		t.Skipf("openssl is not OpenSSL: %q", version)
+		skip("openssl is not OpenSSL: %q", version)
+		return
 	}
 	major, _ := strconv.Atoi(string(match[1]))
 	minor, _ := strconv.Atoi(string(match[2]))
 	if major < 3 || major == 3 && minor < 5 {
-		t.Skipf("openssl is %s, before 3.5, which first signs with ML-DSA", match[0])
+		skip("openssl is %s, before 3.5, which first signs with ML-DSA", match[0])
+		return
 	}
 	keys := t.TempDir()
 	run := func(args ...string) {

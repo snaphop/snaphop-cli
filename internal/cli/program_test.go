@@ -44,6 +44,11 @@ func helper(mode string, args []string) int {
 			}
 		}
 		fmt.Print("path=", os.Getenv("PATH") != "")
+	case "runner":
+		// Runs the token helper through runProgram, as this program would, and prints what it got, so
+		// that a test can see this process's own standard error.
+		out, err := runProgram(context.Background(), []string{os.Args[0], helperProgram, "token"}, nil, 4<<10)
+		fmt.Printf("%s%v", out, err)
 	case "flood":
 		fmt.Print(strings.Repeat("x", 5000))
 	case "sleep":
@@ -119,6 +124,19 @@ func TestAProgramGetsNoSnapHopVariable(t *testing.T) {
 	out, err := runProgram(context.Background(), []string{os.Args[0], helperProgram, "env"}, nil, 4<<10)
 	if err != nil || string(out) != "path=true" {
 		t.Fatalf("the program saw %q, %v", out, err)
+	}
+}
+
+// TestAProgramsStandardErrorGoesNowhere: what a program run for a token writes to standard error
+// reaches neither the output nor this program's own standard error, which a runner that passed it
+// through would reach without any output showing it.
+func TestAProgramsStandardErrorGoesNowhere(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr strings.Builder
+	cmd := exec.Command(os.Args[0], helperProgram, "runner")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stdout.String() != controlPlaneToken+"\n<nil>" || stderr.Len() != 0 {
+		t.Fatalf("stdout %q, stderr %q, %v", stdout.String(), stderr.String(), err)
 	}
 }
 
