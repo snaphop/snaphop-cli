@@ -121,7 +121,7 @@ func installSkill(inv *invocation) int {
 // writeSkill writes the skill's files into directory under base, and nowhere else: a link that leads
 // out of base is refused, the skill's directory may not be a link, and a link where a file goes is
 // replaced rather than followed. A project may come from anyone, and a link it holds must not turn an
-// install into a write over the user's own files, such as the credentials file. base itself is made
+// install into a write over the user's own files, such as a shell profile. base itself is made
 // when missing, through any link on the way to it. It says whether a copy was there before.
 func writeSkill(base, directory string, files []string) (bool, error) {
 	err := os.MkdirAll(base, 0o755)
@@ -156,7 +156,7 @@ func writeSkill(base, directory string, files []string) (bool, error) {
 // packSkill writes the skill as a zip holding its one directory, the shape claude.ai, ChatGPT and
 // the model APIs take as an upload. The same skill always packs to the same bytes.
 func packSkill(inv *invocation) int {
-	output := inv.path(inv.first(*inv.strings["output"], defaultSkillZip))
+	output := inv.path(or(*inv.strings["output"], defaultSkillZip))
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	for _, name := range skillFiles() {

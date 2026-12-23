@@ -102,15 +102,10 @@ func TestEveryExampleInTheSkillRuns(t *testing.T) {
 		t.Run(strings.Join(example, " "), func(t *testing.T) {
 			t.Parallel()
 			s := newService(t, func(r request) answer {
-				if r.Tool == "register_agent" {
-					return tool(registered("shk_new"))
-				}
 				return tool(map[string]any{"id": "m1", "published": map[string]any{"page": "https://maps.example/m1/"}})
 			})
 			h := newHarness(t, s)
-			if example[1] != "register-agent" {
-				h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_env"
-			}
+			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
 			if o := h.run(example[1:]...); o.code != exitOK {
 				t.Fatalf("exit %d\nstdout: %s\nstderr: %s", o.code, o.stdout, o.stderr)
 			}

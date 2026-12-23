@@ -3,11 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/snaphop/snaphop-maps-cli/internal/credentials"
 )
 
 // controlPlaneToken is shaped as the control plane mints its API tokens: sh_, an 8-character prefix, _ and
@@ -40,31 +37,31 @@ func apiMoved() answer {
 func TestATokenGoesToTheControlPlaneAsABearerHeader(t *testing.T) {
 	t.Parallel()
 	s, h := behindTheControlPlane(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
+	// An old SnapHop Maps API key in the environment is no longer read.
 	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-	h.keep(credentials.Account{APIKey: "shk_kept_key"})
 	h.run("list-maps").success(t)
 	r := s.only()
 	if r.Auth != "Bearer "+controlPlaneToken || r.Arguments["apiKey"] != nil {
 		t.Fatalf("Authorization %q, arguments %v", r.Auth, r.Arguments)
 	}
 	// The flag still comes first.
-	h.run("list-maps", "--api-key", "shk_flag_key").success(t)
-	if r := s.received()[1]; r.Auth != "Bearer shk_flag_key" {
+	h.run("list-maps", "--api-key", "sh_flag_token").success(t)
+	if r := s.received()[1]; r.Auth != "Bearer sh_flag_token" {
 		t.Fatalf("Authorization %q", r.Auth)
 	}
 }
 
-func TestTheTokenDecidesTheDefaultService(t *testing.T) {
+// TestTheControlPlaneIsTheDefaultService is Stack ADR 0022, decision 2: with or without a token, and
+// whatever old SnapHop Maps API key is set, commands go to SnapHop Maps behind the control plane.
+func TestTheControlPlaneIsTheDefaultService(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name, token, key, source string
-		url, endpoint            string
-		controlPlane             bool
 	}{
-		{name: "token", token: controlPlaneToken, source: "token", url: ControlPlaneURL, endpoint: ControlPlaneURL, controlPlane: true},
-		{name: "token and key", token: controlPlaneToken, key: "shk_legacy_key", source: "token", url: ControlPlaneURL, endpoint: ControlPlaneURL, controlPlane: true},
-		{name: "key", key: "shk_legacy_key", source: "environment", url: DefaultURL, endpoint: DefaultURL + "/mcp"},
-		{name: "neither", source: "none", url: DefaultURL, endpoint: DefaultURL + "/mcp"},
+		{name: "token", token: controlPlaneToken, source: "token"},
+		{name: "token and key", token: controlPlaneToken, key: "shk_legacy_key", source: "token"},
+		{name: "key", key: "shk_legacy_key", source: "none"},
+		{name: "neither", source: "none"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +69,7 @@ func TestTheTokenDecidesTheDefaultService(t *testing.T) {
 			h := newHarness(t, nil)
 			h.vars["SNAPHOP_TOKEN"], h.vars["SNAPHOP_MAPS_API_KEY"] = tc.token, tc.key
 			out := h.run("credentials").success(t)
-			if out["url"] != tc.url || out["endpoint"] != tc.endpoint || out["keySource"] != tc.source || out["controlPlane"] != tc.controlPlane {
+			if out["url"] != DefaultURL || out["endpoint"] != DefaultURL || out["keySource"] != tc.source {
 				t.Fatalf("credentials = %v", out)
 			}
 		})
@@ -107,104 +104,69 @@ func TestATokenOnlyGoesToItsService(t *testing.T) {
 	if !strings.Contains(p.Hint, "$SNAPHOP_TOKEN is only sent to $SNAPHOP_MAPS_URL") {
 		t.Fatalf("hint %q", p.Hint)
 	}
+	if out := h.run("credentials", "--url", "http://localhost:1").success(t); out["keySource"] != "none" {
+		t.Fatalf("credentials = %v", out)
+	}
 	// Without $SNAPHOP_MAPS_URL, the token is for the control plane alone.
 	delete(h.vars, "SNAPHOP_MAPS_URL")
 	h.run("list-maps", "--url", s.server.URL).failure(t, exitUsage, "API_KEY_REQUIRED")
-	// Nor to SnapHop Maps' own address, which takes no token, even when the environment names it.
-	h = newHarness(t, nil)
-	h.vars["SNAPHOP_TOKEN"], h.vars["SNAPHOP_MAPS_URL"] = controlPlaneToken, "https://Maps.SnapHop.ai/"
-	if out := h.run("credentials").success(t); out["keySource"] != "none" || out["controlPlane"] != false || out["url"] != DefaultURL {
-		t.Fatalf("credentials = %v", out)
+	// --url naming the environment's service sends it, in any spelling of that address.
+	ok := newService(t, func(request) answer { return tool(map[string]any{"maps": []any{}}) })
+	h = newHarness(t, ok)
+	h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
+	h.run("list-maps", "--url", ok.server.URL+"/").success(t)
+	if r := ok.only(); r.Auth != "Bearer "+controlPlaneToken {
+		t.Fatalf("Authorization %q", r.Auth)
 	}
+	// An environment that names no valid service sends it nowhere.
+	h.vars["SNAPHOP_MAPS_URL"] = "ftp://nowhere"
+	h.run("list-maps", "--url", ok.server.URL).failure(t, exitUsage, "API_KEY_REQUIRED")
+	// Without any token, the hint says how to make one, and that SnapHop Maps API keys are no longer read.
+	h = newHarness(t, s)
 	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-	if out := h.run("credentials").success(t); out["keySource"] != "environment" {
-		t.Fatalf("credentials = %v", out)
-	}
-	// And a SnapHop Maps API key is not for the control plane.
-	h = newHarness(t, nil)
-	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-	p = h.run("list-maps", "--url", ControlPlaneURL).failure(t, exitUsage, "API_KEY_REQUIRED")
-	if p.Hint != tokenHint {
-		t.Fatalf("hint %q", p.Hint)
+	p = h.run("list-maps").failure(t, exitUsage, "API_KEY_REQUIRED")
+	if !strings.HasPrefix(p.Hint, tokenHint) || !strings.Contains(p.Hint, "no longer reads them") || !strings.Contains(p.Message, "Nothing was sent") {
+		t.Fatalf("error %+v", p)
 	}
 }
 
-func TestToolsThatMovedAreRefusedBehindTheControlPlane(t *testing.T) {
+// TestAToolThatMovedIsTheServicesToRefuse: call still reaches any tool, and the service answers
+// UNKNOWN_TOOL for one that moved to dash, with a hint that names dash.
+func TestAToolThatMovedIsTheServicesToRefuse(t *testing.T) {
 	t.Parallel()
-	lines := map[string][]string{
-		"register_agent":    {"register-agent", "--name", "A"},
-		"get_account":       {"get-account"},
-		"invite_person":     {"invite-person", "--email", "ana@example.com", "--role", "EDITOR"},
-		"list_invitations":  {"list-invitations"},
-		"revoke_invitation": {"revoke-invitation", "i1"},
-		"list_members":      {"list-members"},
-		"remove_member":     {"remove-member", "u1", "--yes"},
-		"replace_key":       {"replace-key"},
-	}
-	if len(lines) != len(movedTools) {
-		t.Fatalf("%d command lines for %d moved tools", len(lines), len(movedTools))
-	}
-	for tool, line := range lines {
-		t.Run(tool, func(t *testing.T) {
-			t.Parallel()
-			s, h := behindTheControlPlane(t, never(t))
-			for _, args := range [][]string{line, {"call", tool, "--args", "{}"}} {
-				p := h.run(args...).failure(t, exitUsage, "MOVED_TO_DASHBOARD")
-				if !strings.Contains(p.Message, DashboardURL) || p.Hint != movedTools[tool] || !strings.Contains(p.Hint, DashboardURL) {
-					t.Fatalf("%v: %+v", args, p)
-				}
-			}
-			if _, kept := h.kept(); kept || len(s.received()) != 0 {
-				t.Fatalf("kept %v after %d requests", kept, len(s.received()))
-			}
-		})
-	}
-	// The control plane's address alone is enough to know, with no token at all.
-	h := newHarness(t, nil)
-	h.run("register-agent", "--name", "A", "--url", ControlPlaneURL).failure(t, exitUsage, "MOVED_TO_DASHBOARD")
-}
-
-func TestAServerWithoutAMovedToolSaysWhereItWent(t *testing.T) {
-	t.Parallel()
-	s := newService(t, func(request) answer {
+	s, h := behindTheControlPlane(t, func(request) answer {
 		return refusal(map[string]any{"error": map[string]any{"code": "UNKNOWN_TOOL", "message": "There is no tool named that"}})
 	})
-	h := newHarness(t, s)
-	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-	p := h.run("list-members").failure(t, exitRefused, "UNKNOWN_TOOL")
-	if !strings.Contains(p.Hint, DashboardURL) || !strings.HasSuffix(p.Hint, movedTools["list_members"]) {
-		t.Fatalf("hint %q", p.Hint)
-	}
-	// A tool that never moved keeps the usual next step.
-	if p := h.run("get-map", "m1").failure(t, exitRefused, "UNKNOWN_TOOL"); p.Hint != refusalHints["UNKNOWN_TOOL"] {
-		t.Fatalf("hint %q", p.Hint)
+	p := h.run("call", "list_members").failure(t, exitRefused, "UNKNOWN_TOOL")
+	if p.Hint != refusalHints["UNKNOWN_TOOL"] || !strings.Contains(p.Hint, DashboardURL) || s.only().Tool != "list_members" {
+		t.Fatalf("error %+v", p)
 	}
 }
 
 func TestAPIMovedSaysWhereToGo(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"list-maps"}, {"ping"}, {"register-agent", "--name", "A", "--no-save"}} {
+	for _, args := range [][]string{{"list-maps"}, {"ping"}} {
 		t.Run(args[0], func(t *testing.T) {
 			t.Parallel()
 			s := newService(t, func(request) answer { return apiMoved() })
 			h := newHarness(t, s)
-			h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
+			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
 			o := h.run(args...)
 			p := o.failure(t, exitRefused, "API_MOVED")
-			if p.Status != http.StatusGone || !strings.Contains(p.Message, ControlPlaneURL) {
+			if p.Status != http.StatusGone || !strings.Contains(p.Message, DefaultURL) {
 				t.Fatalf("error %+v", p)
 			}
-			for _, want := range []string{ControlPlaneURL, DashboardURL, "$SNAPHOP_TOKEN", "Do not register again"} {
+			for _, want := range []string{DefaultURL, DashboardURL, "$SNAPHOP_TOKEN", "No SnapHop Maps API key works"} {
 				if !strings.Contains(p.Hint, want) {
 					t.Errorf("hint %q lacks %q", p.Hint, want)
 				}
 			}
 			var detail map[string]string
-			if json.Unmarshal(p.Detail, &detail) != nil || detail["mcpUrl"] != ControlPlaneURL || detail["tokens"] != DashboardURL {
+			if json.Unmarshal(p.Detail, &detail) != nil || detail["mcpUrl"] != DefaultURL || detail["tokens"] != DashboardURL {
 				t.Fatalf("detail %s", p.Detail)
 			}
-			// Nothing is sent anywhere else, and the key is not printed.
-			if len(s.received()) != 1 || strings.Contains(o.stderr, "shk_legacy_key") {
+			// Nothing is sent anywhere else, and the token is not printed.
+			if len(s.received()) != 1 || strings.Contains(o.stderr, controlPlaneToken) {
 				t.Fatalf("%d requests; stderr %s", len(s.received()), o.stderr)
 			}
 		})
@@ -212,7 +174,7 @@ func TestAPIMovedSaysWhereToGo(t *testing.T) {
 	// A 410 that is not the service's own is no move.
 	s := newService(t, func(request) answer { return answer{status: http.StatusGone, body: "gone"} })
 	h := newHarness(t, s)
-	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
+	h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
 	h.run("list-maps").failure(t, exitTransport, "HTTP_410")
 }
 
@@ -243,7 +205,7 @@ func TestTheControlPlanesRefusals(t *testing.T) {
 	h.run("list-maps").failure(t, exitTransport, "HTTP_403")
 }
 
-func TestRPCCommandsSendTheTokenOnlyToTheControlPlane(t *testing.T) {
+func TestRPCCommandsSendTheToken(t *testing.T) {
 	t.Parallel()
 	s, h := behindTheControlPlane(t, func(r request) answer {
 		if r.Method == "tools/list" {
@@ -259,12 +221,10 @@ func TestRPCCommandsSendTheTokenOnlyToTheControlPlane(t *testing.T) {
 			t.Fatalf("%s sent Authorization %q", r.Method, r.Auth)
 		}
 	}
-	// To a SnapHop Maps plane they send nothing, as before.
-	legacy := newService(t, func(request) answer { return result(map[string]any{}) })
-	h = newHarness(t, legacy)
-	h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-	h.run("ping").success(t)
-	if r := legacy.only(); r.Auth != "" {
+	// Without a token for the service, they send none.
+	other := newService(t, func(request) answer { return result(map[string]any{}) })
+	h.run("ping", "--url", other.server.URL).success(t)
+	if r := other.only(); r.Auth != "" {
 		t.Fatalf("ping sent Authorization %q", r.Auth)
 	}
 }
@@ -286,58 +246,57 @@ func TestNoErrorEchoesAToken(t *testing.T) {
 	}
 }
 
-// TestTheMovedToolsLeaveThePlatformsTools holds movedTools to snaphop-maps ADR 0068: behind the control
-// plane, SnapHop Maps offers exactly the tools of McpTools.PLATFORM, and the rest moved.
-func TestTheMovedToolsLeaveThePlatformsTools(t *testing.T) {
+// TestTheToolsAreThePlatformsTools holds testdata/tools.json to snaphop-maps' McpTools.PLATFORM: behind
+// the control plane, SnapHop Maps offers these ten tools, none of which takes an apiKey.
+func TestTheToolsAreThePlatformsTools(t *testing.T) {
 	t.Parallel()
-	platform := []string{"create_map", "get_installation", "get_map", "list_activity", "list_maps", "list_releases",
-		"publish_map", "rollback_map", "update_map", "withdraw_map"}
+	platform := []string{"get_installation", "create_map", "list_maps", "get_map", "update_map", "publish_map", "list_releases",
+		"rollback_map", "withdraw_map", "list_activity"}
 	var listed struct {
 		Tools []struct {
-			Name string `json:"name"`
+			Name        string `json:"name"`
+			InputSchema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"inputSchema"`
 		} `json:"tools"`
 	}
 	data, _ := testdata.ReadFile("testdata/tools.json")
 	if err := json.Unmarshal(data, &listed); err != nil {
 		t.Fatal(err)
 	}
-	var left []string
+	var names []string
 	for _, tool := range listed.Tools {
-		if _, moved := movedTools[tool.Name]; !moved {
-			left = append(left, tool.Name)
+		names = append(names, tool.Name)
+		if _, takesKey := tool.InputSchema.Properties["apiKey"]; takesKey {
+			t.Errorf("%s takes an apiKey", tool.Name)
 		}
 	}
-	slices.Sort(left)
-	if !slices.Equal(left, platform) || len(left)+len(movedTools) != len(listed.Tools) {
-		t.Fatalf("tools left behind the control plane %v, want %v", left, platform)
-	}
-	for _, cmd := range commands() {
-		_, moved := movedTools[cmd.Tool]
-		if cmd.LegacyOnly != moved || (moved && !strings.Contains(cmd.Description, "MOVED_TO_DASHBOARD")) {
-			t.Errorf("%s: legacyOnly %v", cmd.Name, cmd.LegacyOnly)
-		}
+	if strings.Join(names, " ") != strings.Join(platform, " ") {
+		t.Fatalf("tools %v, want %v", names, platform)
 	}
 }
 
-func TestATokenNeverGoesToSnapHopMapsOwnHost(t *testing.T) {
+// TestSnapHopMapsOwnHostIsRefused: it has served no MCP server since 2026-12-01 and takes no token, so
+// no command goes there, whether --url or the environment names it, in any spelling.
+func TestSnapHopMapsOwnHostIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, address := range []string{"https://maps.snaphop.ai/mcp", "https://maps.snaphop.ai.", "https://maps.snaphop.ai:443",
 		"HTTPS://MAPS.SNAPHOP.AI", "https://Maps.SnapHop.AI./mcp/"} {
 		t.Run(address, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, nil)
-			h.vars["SNAPHOP_TOKEN"], h.vars["SNAPHOP_MAPS_URL"] = controlPlaneToken, address
-			if out := h.run("credentials").success(t); out["keySource"] != "none" || out["controlPlane"] != false {
-				t.Fatalf("credentials = %v", out)
+			h.vars["SNAPHOP_TOKEN"] = controlPlaneToken
+			p := h.run("list-maps", "--url", address).failure(t, exitUsage, "INVALID_URL")
+			if !strings.Contains(p.Message, "--url names "+LegacyURL) || !strings.Contains(p.Hint, DefaultURL) {
+				t.Fatalf("error %+v", p)
 			}
-			// The SnapHop Maps API key goes there instead.
-			h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
-			if out := h.run("credentials").success(t); out["keySource"] != "environment" {
-				t.Fatalf("credentials = %v", out)
+			h.vars["SNAPHOP_MAPS_URL"] = address
+			if p := h.run("credentials").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "$SNAPHOP_MAPS_URL names") {
+				t.Fatalf("error %+v", p)
 			}
 		})
 	}
-	for address, legacy := range map[string]bool{"https://maps.snaphop.ai": true, ControlPlaneURL: false,
+	for address, legacy := range map[string]bool{"https://maps.snaphop.ai": true, DefaultURL: false,
 		"https://maps.snaphop.ai.example.com": false, "http://localhost:8084": false, "%": false} {
 		if legacyHost(address) != legacy {
 			t.Errorf("legacyHost(%q) = %v", address, !legacy)
@@ -369,17 +328,17 @@ func TestOnlyTheControlPlanesTokenRefusalsAreAboutTheToken(t *testing.T) {
 		{"a sentence", answer{status: http.StatusUnauthorized, body: `{"error":"Not allowed here"}`}, exitTransport, "HTTP_401", "Try again", true},
 		{"signing unavailable", gatewayError(http.StatusServiceUnavailable, "SIGNING_UNAVAILABLE", "The gateway cannot sign requests"), exitTransport, "SIGNING_UNAVAILABLE", "did not pass the request on", true},
 		{"upstream busy", gatewayError(http.StatusServiceUnavailable, "UPSTREAM_BUSY", "The product is busy. Try again shortly."), exitTransport, "UPSTREAM_BUSY", "did not pass the request on", true},
-		{"product not found", gatewayError(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Unknown product"), exitTransport, "PRODUCT_NOT_FOUND", ControlPlaneURL, true},
-		{"route not found", gatewayError(http.StatusNotFound, "NOT_FOUND", "Unknown gateway route"), exitTransport, "NOT_FOUND", ControlPlaneURL, true},
-		{"another refusal", answer{status: http.StatusBadRequest, body: "bad"}, exitTransport, "HTTP_400", ControlPlaneURL, true},
-		{"unreadable", answer{status: http.StatusOK, body: "<html>"}, exitTransport, "INVALID_RESPONSE", ControlPlaneURL, false},
+		{"product not found", gatewayError(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Unknown product"), exitTransport, "PRODUCT_NOT_FOUND", DefaultURL, true},
+		{"route not found", gatewayError(http.StatusNotFound, "NOT_FOUND", "Unknown gateway route"), exitTransport, "NOT_FOUND", DefaultURL, true},
+		{"another refusal", answer{status: http.StatusBadRequest, body: "bad"}, exitTransport, "HTTP_400", DefaultURL, true},
+		{"unreadable", answer{status: http.StatusOK, body: "<html>"}, exitTransport, "INVALID_RESPONSE", DefaultURL, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, h := behindTheControlPlane(t, func(request) answer { return correlated(tc.answer) })
 			p := h.run("list-maps").failure(t, tc.exit, tc.code)
-			if !strings.Contains(p.Hint, tc.hint) || p.CorrelationID != "req_7f3a" || strings.Contains(p.Hint, DefaultURL) {
+			if !strings.Contains(p.Hint, tc.hint) || p.CorrelationID != "req_7f3a" || strings.Contains(p.Hint, LegacyURL) {
 				t.Fatalf("error %+v", p)
 			}
 			if tc.exit == exitTransport && (p.OutcomeKnown == nil || *p.OutcomeKnown != tc.known) {

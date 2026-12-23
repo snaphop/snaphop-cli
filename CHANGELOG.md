@@ -5,6 +5,43 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+This is the last release of `snaphop-maps` (ADR 0013, Stack ADR 0022). The `snaphop` command, from
+`github.com/snaphop/snaphop-cli`, replaces it.
+
+### Deprecated
+
+- `snaphop-maps` and its module are deprecated. Every run first writes `{"warning": {"code": "DEPRECATED", ...}}` to
+  standard error, naming `github.com/snaphop/snaphop-cli`, and the exit status is unchanged. `go.mod` carries
+  `// Deprecated: use github.com/snaphop/snaphop-cli`, which `go install` and `go get` report. `schema` answers
+  `deprecated`, and `help` and the skill say so.
+- `--api-key` takes an API token only, and every use warns `SECRET_ON_COMMAND_LINE`: a secret on a command line
+  reaches shell history and the list of processes. Set `$SNAPHOP_TOKEN` instead.
+
+### Changed
+
+- The default service is `https://mcp.snaphop.ai/maps`, SnapHop Maps behind the control plane, with or without
+  `$SNAPHOP_TOKEN`. `https://maps.snaphop.ai` has answered only `410 API_MOVED` since 2026-12-01, so a released
+  0.8.0 without `$SNAPHOP_TOKEN` fails; 0.9.0 does not.
+- `--url` or `$SNAPHOP_MAPS_URL` naming the host `maps.snaphop.ai` is refused with `INVALID_URL`, exit status 2,
+  before anything is sent.
+- `credentials` answers only `url`, `endpoint` and `keySource`, which is `flag`, `token` or `none`.
+- An `apiKey` in `--args` is refused with `API_KEY_ARGUMENT`, exit status 2, before anything is sent: no tool takes
+  one.
+- `API_KEY_REQUIRED` now means no API token was given for the service, and its hint says how to make one.
+- Exit status 6 is no longer used.
+
+### Removed
+
+- The commands for the eight tools that moved to https://dash.snaphop.ai: `register-agent`, `replace-key`,
+  `get-account`, `invite-person`, `list-invitations`, `revoke-invitation`, `list-members` and `remove-member`, with
+  `--no-save`, `--overwrite`, `MOVED_TO_DASHBOARD` and `legacyOnly` in `schema`.
+- SnapHop Maps API keys: `$SNAPHOP_MAPS_API_KEY`, the credentials file, `--credentials` and
+  `$SNAPHOP_MAPS_CREDENTIALS`, and their warnings `API_KEY_EXPIRING`, `API_KEY_EXPIRED`, `ENVIRONMENT_KEY_REPLACED`
+  and `CREDENTIALS_EXPOSED`. An old credentials file is no longer read, and may be deleted: no key in it works.
+- `controlPlaneUrl` and `controlPlane` from `schema` and `credentials`: every service is SnapHop Maps behind the
+  control plane now, and `defaultUrl` is `https://mcp.snaphop.ai/maps`. `credentials` also no longer answers `path`,
+  `sendsKeptKey` or `account`, since no key is kept.
+
 ### Security
 
 - The command line is built with Go 1.27.5, which fixes six standard-library vulnerabilities: GO-2026-7037,

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,13 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/snaphop/snaphop-maps-cli/internal/credentials"
 )
-
-// now is the time every test runs at.
-var now = time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 
 // request is one JSON-RPC request the fake service received.
 type request struct {
@@ -52,19 +45,6 @@ func tool(structured any) answer {
 
 func refusal(structured any) answer {
 	return result(map[string]any{"isError": true, "structuredContent": structured})
-}
-
-// invitationLink is the link invite_person returns, with the & a query string holds.
-const invitationLink = "https://maps.example/account.html?action=join&token=inv_7Qm2xZ9pLk"
-
-// invitation is invite_person's answer, written as the service writes it: its fields in the
-// service's order, and the link's & as it is, which json.Marshal would escape.
-const invitation = `{"id":"i1","email":"ana@example.com","role":"EDITOR","createdAt":"2026-09-30T12:00:00Z",` +
-	`"expiresAt":"2026-10-07T12:00:00Z","link":"` + invitationLink + `"}`
-
-// invited is the fake service's answer to invite_person.
-func invited() answer {
-	return answer{status: 200, body: `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Invited"}],"structuredContent":` + invitation + `}}`}
 }
 
 // service is a fake SnapHop Maps MCP server.
@@ -144,15 +124,12 @@ func (s *service) only() request {
 
 // harness runs the program the way a shell would, against a fake service, in a directory of its own.
 type harness struct {
-	t         *testing.T
-	dir       string
-	vars      map[string]string
-	stdin     io.Reader
-	configDir func() (string, error)
-	homeDir   func() (string, error)
-	http      *http.Client
-	// exposed, when set, says which credentials file permissions others may read.
-	exposed func(fs.FileMode) bool
+	t       *testing.T
+	dir     string
+	vars    map[string]string
+	stdin   io.Reader
+	homeDir func() (string, error)
+	http    *http.Client
 	// stdout, when set, takes standard output instead of the outcome.
 	stdout io.Writer
 }
@@ -160,11 +137,10 @@ type harness struct {
 func newHarness(t *testing.T, s *service) *harness {
 	t.Helper()
 	dir := t.TempDir()
-	h := &harness{t: t, dir: dir, vars: map[string]string{"SNAPHOP_MAPS_CREDENTIALS": filepath.Join(dir, "credentials.json")}, stdin: strings.NewReader("")}
+	h := &harness{t: t, dir: dir, vars: map[string]string{}, stdin: strings.NewReader("")}
 	if s != nil {
 		h.vars["SNAPHOP_MAPS_URL"] = s.server.URL
 	}
-	h.configDir = func() (string, error) { return filepath.Join(dir, "config"), nil }
 	h.homeDir = func() (string, error) { return filepath.Join(dir, "home"), nil }
 	// Each harness gets its own connections, as Run's default client would in a
 	// real process. Closing an httptest server also closes the idle connections of
@@ -178,7 +154,10 @@ func newHarness(t *testing.T, s *service) *harness {
 type outcome struct {
 	code   int
 	stdout string
-	stderr string
+	// stderr is standard error after its first line, the DEPRECATED warning every run writes first,
+	// which run checks; deprecation is that line.
+	stderr      string
+	deprecation string
 }
 
 func (h *harness) run(args ...string) outcome {
@@ -189,44 +168,21 @@ func (h *harness) run(args ...string) outcome {
 		out = h.stdout
 	}
 	code := Run(context.Background(), Env{
-		Args:      args,
-		Stdin:     h.stdin,
-		Stdout:    out,
-		Stderr:    &stderr,
-		Getenv:    func(name string) string { return h.vars[name] },
-		ConfigDir: h.configDir,
-		HomeDir:   h.homeDir,
-		Dir:       h.dir,
-		HTTP:      h.http,
-		Now:       func() time.Time { return now },
-		Version:   "1.2.3",
-
-		CredentialsExposed: h.exposed,
+		Args:    args,
+		Stdin:   h.stdin,
+		Stdout:  out,
+		Stderr:  &stderr,
+		Getenv:  func(name string) string { return h.vars[name] },
+		HomeDir: h.homeDir,
+		Dir:     h.dir,
+		HTTP:    h.http,
+		Version: "1.2.3",
 	})
-	return outcome{code: code, stdout: stdout.String(), stderr: stderr.String()}
-}
-
-// service is the address the harness's credentials are kept under.
-func (h *harness) service() string { return h.vars["SNAPHOP_MAPS_URL"] }
-
-func (h *harness) store() credentials.Store {
-	return credentials.Store{Path: h.vars["SNAPHOP_MAPS_CREDENTIALS"]}
-}
-
-func (h *harness) keep(account credentials.Account) {
-	h.t.Helper()
-	if err := h.store().Put(h.service(), account); err != nil {
-		h.t.Fatal(err)
+	first, rest, _ := strings.Cut(stderr.String(), "\n")
+	if p := problem(h.t, first, "warning"); p.Code != "DEPRECATED" {
+		h.t.Fatalf("the first line of standard error is %q, not the DEPRECATED warning", first)
 	}
-}
-
-func (h *harness) kept() (credentials.Account, bool) {
-	h.t.Helper()
-	account, ok, err := h.store().Get(h.service())
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return account, ok
+	return outcome{code: code, stdout: stdout.String(), stderr: rest, deprecation: first}
 }
 
 // file writes a file in the harness's directory and returns its path.

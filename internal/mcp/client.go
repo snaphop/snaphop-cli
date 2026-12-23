@@ -38,7 +38,7 @@ var codeShape = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,63}$`)
 
 // Client calls one MCP endpoint.
 type Client struct {
-	// Endpoint is the server's MCP address, such as https://maps.snaphop.ai/mcp.
+	// Endpoint is the server's MCP address, such as https://mcp.snaphop.ai/maps.
 	Endpoint string
 	// HTTP sends the requests. It should follow no redirects.
 	HTTP *http.Client

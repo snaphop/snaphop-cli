@@ -51,8 +51,8 @@ jobs:
           path: dist/snaphop-maps-*
           retention-days: 7
 
-  # Race tests and the same coverage floor on the other systems, whose own files, such as the credentials
-  # lock for Windows, only they compile.
+  # Race tests and the same coverage floor on the other systems, whose file system and links, as skill install
+  # meets them, only they have.
   test:
     name: Tests and 100% coverage on ${{ matrix.os }}
     strategy:

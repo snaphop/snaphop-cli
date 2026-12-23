@@ -20,13 +20,14 @@ Service successes are the service's structured JSON result. `--pretty` changes i
 Errors and warnings remain one JSON document per stderr line even with `--pretty`. Keep the existing exit statuses
 and code meanings stable; add a hint that gives the agent a concrete next action. Report uncertain outcomes
 honestly, including on timeouts and unreadable responses. A saved draft with refused publication remains available
-on stdout with exit status 5. A newly issued key that cannot be kept is returned on stdout with exit status 6;
-output failure uses exit status 7 and explains whether the key was kept.
+on stdout with exit status 5. Exit status 6 is unused since 0.9.0, which keeps no key; output failure uses exit
+status 7 and explains whether the request was carried out. Every run's first stderr line is the `DEPRECATED`
+warning ([ADR 0013](docs/decisions/0013-make-0-9-0-the-final-release.md)).
 
 ## Safety and discoverability
 
-Do not echo keys in help, errors, warnings or diagnostics. `credentials` describes the source without revealing
-the key. Withdrawal and member removal require `--yes`. Registration replacing an account requires `--overwrite`.
+Do not echo tokens in help, errors, warnings or diagnostics. `credentials` describes the source without revealing
+the token, and `--api-key` warns on every use. Withdrawal requires `--yes`.
 Keep local commands usable offline, even with invalid service configuration.
 
 Update [`skills/snaphop-maps/SKILL.md`](skills/snaphop-maps/SKILL.md) alongside any interface behavior an assistant

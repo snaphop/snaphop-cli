@@ -35,10 +35,7 @@ type command struct {
 	NeedsKey    bool       `json:"needsApiKey"`
 	ReadOnly    bool       `json:"readOnly"`
 	Destructive bool       `json:"destructive"`
-	// LegacyOnly is a command whose tool SnapHop Maps offers only to its own API keys, at
-	// https://maps.snaphop.ai, and not behind the control plane, where it is refused before anything is sent.
-	LegacyOnly bool   `json:"legacyOnly"`
-	Example    string `json:"example"`
+	Example     string     `json:"example"`
 	// run is a command that is no tool call.
 	run func(*invocation) int
 	// offline is a command that reaches no service, and so reads neither --url nor --timeout.
@@ -50,30 +47,16 @@ var (
 		Name: "args", Kind: kindJSON,
 		Description: "The tool's whole argument object as JSON, inline, @file or - for standard input. Flags override its fields.",
 	}
-	noSaveFlag = flagSpec{
-		Name: "no-save", Kind: kindLocal,
-		Description: "Do not keep the key the answer carries in the credentials file. The answer on standard output is then its only copy.",
-	}
-	overwriteFlag = flagSpec{
-		Name: "overwrite", Kind: kindLocal,
-		Description: "Replace an account already kept for this service. Its key is lost unless you hold it elsewhere.",
-	}
+
 	yesFlag = flagSpec{
 		Name: "yes", Kind: kindLocal,
-		Description: "Confirm a destructive action: withdrawing a map, or removing a person.",
+		Description: "Confirm a destructive action: withdrawing a map.",
 	}
 	idFlag = flagSpec{
 		Name: "id", Argument: "id", Kind: kindString, Required: true,
 		Description: "The map's id, as create-map or list-maps returned it. May be given as the first positional argument instead.",
 	}
-	invitationIDFlag = flagSpec{
-		Name: "id", Argument: "id", Kind: kindString, Required: true,
-		Description: "The invitation's id, as invite-person or list-invitations returned it. May be given as the first positional argument instead.",
-	}
-	userIDFlag = flagSpec{
-		Name: "user-id", Argument: "userId", Kind: kindString, Required: true,
-		Description: "The member's userId, as list-members returned it. May be given as the first positional argument instead.",
-	}
+
 	publishCreateFlag = flagSpec{
 		Name: "publish", Argument: "publish", Kind: kindBool,
 		Description: "Publish the map once created. Defaults to true; --publish=false keeps it a draft.",
@@ -110,30 +93,6 @@ func definitionFlags(nameRequired bool) []flagSpec {
 func commands() []*command {
 	table := []*command{
 		{
-			Name: "register-agent", Tool: "register_agent",
-			Summary: "Open an account; keeps its API key",
-			Description: "Registers this agent: an account with a workspace of its own and one API key that creates, " +
-				"publishes and withdraws maps there. The answer's apiKey is shown this once and is the account's only " +
-				"credential; this command keeps it in the credentials file, readable only by you, for every later " +
-				"command. Call it once, not per map. The account is deleted, and its maps taken down, after " +
-				"limits.inactivityDays days without a request.",
-			Flags: []flagSpec{
-				{Name: "name", Argument: "name", Kind: kindString, Required: true,
-					Description: "The agent's name, shown in the workspace's activity. 1 to 200 characters."},
-				{Name: "workspace-name", Argument: "workspaceName", Kind: kindString,
-					Description: "The workspace's name. Defaults to the agent's name."},
-				argsFlag, noSaveFlag, overwriteFlag,
-			},
-			Example: `snaphop-maps register-agent --name "Trip planner"`,
-		},
-		{
-			Name: "get-account", Tool: "get_account", NeedsKey: true, ReadOnly: true,
-			Summary:     "Read the account the key belongs to",
-			Description: "Returns the account the key belongs to: its workspace, its role and what that role permits.",
-			Flags:       []flagSpec{argsFlag},
-			Example:     "snaphop-maps get-account",
-		},
-		{
 			Name: "get-installation", Tool: "get_installation", NeedsKey: true, ReadOnly: true,
 			Summary: "What applies to every map here",
 			Description: "Returns what applies to every map on this installation: the styles a map may choose, the " +
@@ -157,7 +116,7 @@ func commands() []*command {
 			Summary: "List the workspace's maps",
 			Description: "Lists the workspace's maps, oldest first: each one's id, name, active release, whether its " +
 				"draft has unpublished changes, and its marker count. Returns a page under maps; while nextCursor is " +
-				"not null, pass it as --cursor for the next page. Any request keeps the account from expiring.",
+				"not null, pass it as --cursor for the next page.",
 			Flags:   []flagSpec{limitFlag, cursorFlag, argsFlag},
 			Example: "snaphop-maps list-maps",
 		},
@@ -230,75 +189,12 @@ func commands() []*command {
 			Example: "snaphop-maps list-activity",
 		},
 		{
-			Name: "invite-person", Tool: "invite_person", NeedsKey: true,
-			Summary: "Invite a person by a link you give them",
-			Description: "Invites a person you are working for into the workspace by their email address, with a role. " +
-				"Nothing is emailed: the answer's link is for you to give them yourself, in your conversation, and it is " +
-				"shown this once. They open it signed in to SnapHop Maps with that address, signing up first if they have " +
-				"no account, and join. While a person who joined remains, the account is not deleted for inactivity. " +
-				"Inviting the same address again replaces its invitation and link. The workspace holds at most " +
-				"limits.peoplePerWorkspace people, counting invitations not yet accepted.",
-			Flags: []flagSpec{
-				{Name: "email", Argument: "email", Kind: kindString, Required: true,
-					Description: "The person's email address. Only someone signed in with it can join by the link."},
-				{Name: "role", Argument: "role", Kind: kindString, Required: true,
-					Description: "What they may do: ADMIN everything the agent can, members included; EDITOR create, change, publish and withdraw maps; VIEWER read only."},
-				argsFlag,
-			},
-			Example: "snaphop-maps invite-person --email ana@example.com --role EDITOR",
-		},
-		{
-			Name: "list-invitations", Tool: "list_invitations", NeedsKey: true, ReadOnly: true,
-			Summary: "List the invitations not yet accepted",
-			Description: "Lists the invitations nobody has accepted yet, newest first: each one's id, email, role and when " +
-				"it expires. Their links are not shown again; invite the address again for a new one.",
-			Flags:   []flagSpec{argsFlag},
-			Example: "snaphop-maps list-invitations",
-		},
-		{
-			Name: "revoke-invitation", Tool: "revoke_invitation", NeedsKey: true, Positional: "id",
-			Summary: "Stop an invitation's link from working",
-			Description: "Revokes an invitation nobody has accepted yet: its link stops working. A person who already " +
-				"joined is removed with remove-member instead.",
-			Flags:   []flagSpec{invitationIDFlag, argsFlag},
-			Example: "snaphop-maps revoke-invitation INVITATION_ID",
-		},
-		{
-			Name: "list-members", Tool: "list_members", NeedsKey: true, ReadOnly: true,
-			Summary: "List the workspace's members",
-			Description: "Lists the workspace's members, the agent included: each one's userId, accountType, email (a " +
-				"person's), displayName, role and when they joined.",
-			Flags:   []flagSpec{argsFlag},
-			Example: "snaphop-maps list-members",
-		},
-		{
-			Name: "remove-member", Tool: "remove_member", NeedsKey: true, Destructive: true, Positional: "userId",
-			Summary: "Remove a person from the workspace",
-			Description: "Removes a person from the workspace at once and ends their sessions; only a new " +
-				"invitation they accept brings them back, so it needs --yes. The agent cannot remove itself. When the " +
-				"last person leaves, the account is again deleted after limits.inactivityDays days without a request, " +
-				"counted from then.",
-			Flags:   []flagSpec{userIDFlag, yesFlag, argsFlag},
-			Example: "snaphop-maps remove-member USER_ID --yes",
-		},
-		{
-			Name: "replace-key", Tool: "replace_key", NeedsKey: true,
-			Summary: "Replace the API key before it expires",
-			Description: "Issues a new API key with the same scopes and a new expiry, and keeps it in the credentials " +
-				"file in place of the key used. Call it before the key expires: the account has no password and no " +
-				"other way back in. The key used keeps working until the new one is first used, which stops it, so " +
-				"if this answer is lost, run it again with the same key.",
-			Flags:   []flagSpec{argsFlag, noSaveFlag},
-			Example: "snaphop-maps replace-key",
-		},
-		{
 			Name: "call", Positional: "tool", NeedsKey: true,
 			Summary: "Call any tool by name with JSON arguments",
 			Description: "Calls one tool of the service by its MCP name with --args as its arguments, and answers as the " +
-				"named commands do, keeping a key that register_agent or replace_key returns. For a tool this build " +
-				"has no command for yet; `snaphop-maps tools` lists them all. It sends the key as the named commands do, " +
-				"except to register_agent, and refuses the tools SnapHop Maps has not behind the control plane as they do.",
-			Flags:   []flagSpec{argsFlag, yesFlag, noSaveFlag, overwriteFlag},
+				"named commands do. For a tool this build has no command for yet; `snaphop-maps tools` lists them all. " +
+				"It sends the API token as the named commands do.",
+			Flags:   []flagSpec{argsFlag, yesFlag},
 			Example: `snaphop-maps call get_map --args '{"id": "MAP_ID"}'`,
 			run:     runCall,
 		},
@@ -346,10 +242,10 @@ func commands() []*command {
 		},
 		{
 			Name: "credentials", ReadOnly: true,
-			Summary: "Show which key would be used, never the key itself",
-			Description: "Answers where the credentials file is, which key a command would send and where it comes from " +
-				"(flag, token for $SNAPHOP_TOKEN, environment for $SNAPHOP_MAPS_API_KEY, or file), the service's MCP endpoint, " +
-				"whether it is SnapHop Maps behind the control plane, and the kept account's key id, expiry and ids. The key itself is never shown.",
+			Summary: "Show which API token would be sent, never the token itself",
+			Description: "Answers the service and its MCP endpoint, and where the API token a command would send comes from: " +
+				"flag for --api-key, token for $SNAPHOP_TOKEN, or none. The token itself is never shown. snaphop auth status, " +
+				"in snaphop-cli, replaces it.",
 			Example: "snaphop-maps credentials",
 			run:     runCredentials,
 		},
@@ -382,12 +278,6 @@ func commands() []*command {
 		if cmd.Flags == nil {
 			cmd.Flags = []flagSpec{} // an empty list in the schema, not null
 		}
-		if _, moved := movedTools[cmd.Tool]; moved {
-			cmd.LegacyOnly = true
-			cmd.Description += " Only with a SnapHop Maps API key, at " + DefaultURL + ": behind the control plane, at " + ControlPlaneURL +
-				", there is no such tool, and the command is refused before anything is sent (MOVED_TO_DASHBOARD). People, invitations and API tokens are then managed on " +
-				DashboardURL + "."
-		}
 	}
 	return table
 }
@@ -395,11 +285,9 @@ func commands() []*command {
 // globalFlags are taken by every command.
 var globalFlags = []flagSpec{
 	{Name: "url", Kind: kindString,
-		Description: "The SnapHop Maps service. Defaults to $SNAPHOP_MAPS_URL, then " + ControlPlaneURL + " when $SNAPHOP_TOKEN is set, then " + DefaultURL + ". An address with a path, such as " + ControlPlaneURL + ", is the MCP server itself; a bare one is a SnapHop Maps plane, whose MCP server is at /mcp. Plain http is refused except to this machine."},
+		Description: "SnapHop Maps' MCP server. Defaults to $SNAPHOP_MAPS_URL, then " + DefaultURL + ". An address with a path, such as " + DefaultURL + ", is the MCP server itself; a bare one is a SnapHop Maps plane, whose MCP server is at /mcp. Plain http is refused except to this machine, and " + LegacyURL + " is refused: it serves no MCP server since 2026-12-01."},
 	{Name: "api-key", Kind: kindString,
-		Description: "The API key or API token to send. Defaults to $SNAPHOP_TOKEN, then $SNAPHOP_MAPS_API_KEY, each when --url is the environment's service for it, and the API key only when the kept key did not replace it, then the key kept for --url in the credentials file. A flag is visible to other processes; prefer the environment or the file."},
-	{Name: "credentials", Kind: kindString,
-		Description: "The credentials file. Defaults to $SNAPHOP_MAPS_CREDENTIALS, then snaphop-maps/credentials.json in the user's configuration directory."},
+		Description: "The API token to send, in place of $SNAPHOP_TOKEN, to the service --url names. A flag reaches shell history and the list of processes, so every use warns: prefer $SNAPHOP_TOKEN. No SnapHop Maps API key works any more."},
 	{Name: "timeout", Kind: kindDuration,
 		Description: "How long to wait for an answer, as a Go duration. Defaults to 60s; a publication takes 5 to 10 seconds."},
 	{Name: "pretty", Kind: kindLocal,
@@ -413,9 +301,7 @@ type environmentVariable struct {
 
 var environment = []environmentVariable{
 	{"SNAPHOP_MAPS_URL", "The service, when --url is not given."},
-	{"SNAPHOP_TOKEN", "A SnapHop API token from " + DashboardURL + ", sh_ and the rest, scoped to one workspace. Sent as an Authorization bearer header before $SNAPHOP_MAPS_API_KEY, and only to $SNAPHOP_MAPS_URL's service, or " + ControlPlaneURL + " when that is not set, which it also makes the default service: never to another that --url names."},
-	{"SNAPHOP_MAPS_API_KEY", "The API key, when --api-key is not given. It takes precedence over the credentials file unless the key kept there replaced it, and is only sent to $SNAPHOP_MAPS_URL's service, or the default when that is not set: never to another that --url names."},
-	{"SNAPHOP_MAPS_CREDENTIALS", "The credentials file, when --credentials is not given."},
+	{"SNAPHOP_TOKEN", "A SnapHop API token from " + DashboardURL + ", sh_ and the rest, scoped to one workspace. Sent as an Authorization bearer header, and only to $SNAPHOP_MAPS_URL's service, or " + DefaultURL + " when that is not set: never to another that --url names."},
 }
 
 type exitStatus struct {
@@ -436,11 +322,11 @@ const (
 
 var exitStatuses = []exitStatus{
 	{exitOK, "Done. Standard output holds the answer."},
-	{exitFailure, "This program could not do its own part, such as reading the credentials file. Nothing was sent."},
+	{exitFailure, "This program could not do its own part, such as reading standard input. Nothing was sent."},
 	{exitUsage, "The command line is wrong or incomplete. Nothing was sent. error.code says what to change."},
 	{exitRefused, "The service refused the request and changed nothing. error.code is the service's code, or REFUSED when it gave none, and error.hint the next step."},
 	{exitTransport, "The exchange failed. Unless error.outcomeKnown is true, the request may have been carried out; error.hint says what to check before repeating it."},
 	{exitUnpublished, "The map was saved but its publication was refused. Standard output holds the map, with publicationError."},
-	{exitNotSaved, "A new API key was issued but not kept in the credentials file. Standard output holds it, and is its only copy: keep it."},
-	{exitUnwritten, "The answer could not be written to standard output, although the command did its part. error.hint says what became of it, such as whether a new key is kept."},
+	{exitNotSaved, "Not used since 0.9.0, which keeps no key. It meant a new SnapHop Maps API key that was issued but not kept."},
+	{exitUnwritten, "The answer could not be written to standard output, although the command did its part. error.hint says what became of it, such as whether the request was carried out."},
 }

@@ -5,7 +5,8 @@ SnapHop Maps' MCP server. [Traceability](docs/requirements-traceability.md) conn
 
 ## 1. Service parity
 
-- **CLI-01:** Every MCP tool has a named command with the same arguments, except the separately resolved API key.
+- **CLI-01:** Every MCP tool has a named command with the same arguments; the API token goes as a header, never an
+  argument.
   The command table drives parsing, help and `schema`; the service's tool-list fixture checks parity.
 - **CLI-02:** Each service operation makes one stateless MCP request. Print the structured result as received;
   validation of map definitions, draft merging, fitted views, permissions and publication belong to the service.
@@ -18,28 +19,28 @@ SnapHop Maps' MCP server. [Traceability](docs/requirements-traceability.md) conn
   An uncertain exchange must not imply that repeating a mutation is safe. Local `help` output is text and `skill`
   output is Markdown.
 - **CLI-04:** JSON arguments accept inline JSON, `@file` and stdin (`-`). Explicit flags override `--args` fields.
-  Ambiguous command lines and missing required arguments fail before sending anything. Withdrawal and member
-  removal require `--yes`, including through `call`.
+  Ambiguous command lines and missing required arguments fail before sending anything. Withdrawal requires
+  `--yes`, including through `call`.
 - **CLI-05:** Embed, print, install and pack the version-matched usage skill. Installation confines project writes
   to the chosen directory and does not write through hostile links. Offline commands need no service configuration.
 
 ## 3. Credentials and transport
 
-- **CLI-06:** Resolve credentials from an explicit flag, the environment (a control plane token in `$SNAPHOP_TOKEN`
-  before a SnapHop Maps key) or the per-service credentials file. Bind environment tokens and keys and kept keys to
-  their service addresses, send no `Origin`, redact keys from diagnostics, require HTTPS except
-  loopback HTTP, dial `localhost` at a loopback address, and follow no redirects. Caller-supplied `apiKey` in
-  `--args` stays an argument. Never read the credentials file as a tool's arguments, and never advise registering
-  again on a 401 the service did not write.
-- **CLI-10:** Reach SnapHop Maps behind the control plane ([ADR 0012](docs/decisions/0012-reach-maps-behind-the-control-plane.md)):
-  `$SNAPHOP_TOKEN` makes `https://mcp.snaphop.ai/maps` the default service, an address with a path is the MCP server
-  itself, the tools that moved to the dashboard are refused before sending, and `API_MOVED` says where to go
-  without sending anything elsewhere.
-- **CLI-07:** Keep keys privately, atomically and under a bounded lock on supported systems. Make a file others may
-  read private when it is read, and warn. When saving is enabled, preflight storage before
-  issuing a key and keep it before printing it. With `--no-save`, the answer is its only copy. Registration needs `--overwrite` to replace a kept account;
-  replacement changes only the key used. Preserve other accounts and unknown fields from newer binaries.
-  Platforms and file systems without locking have the limitations [SECURITY.md](SECURITY.md) documents.
+- **CLI-06:** Send an API token from `--api-key`, with a `SECRET_ON_COMMAND_LINE` warning, or else from
+  `$SNAPHOP_TOKEN`, bound to `$SNAPHOP_MAPS_URL`'s service or the default, as a bearer header. Send no `Origin`,
+  redact tokens and anything shaped like one from diagnostics, require HTTPS except loopback HTTP, dial `localhost`
+  at a loopback address, and follow no redirects. Refuse an `apiKey` in `--args` before sending, and never advise a
+  new token on a 401 the control plane did not write.
+- **CLI-10:** Reach SnapHop Maps behind the control plane ([ADRs 0012](docs/decisions/0012-reach-maps-behind-the-control-plane.md)
+  and [0013](docs/decisions/0013-make-0-9-0-the-final-release.md)): `https://mcp.snaphop.ai/maps` is the default
+  service, an address with a path is the MCP server itself, the host `maps.snaphop.ai` is refused before sending,
+  and `API_MOVED` says where to go without sending anything elsewhere.
+- **CLI-07:** Keep no credential. Read no SnapHop Maps API key, from `$SNAPHOP_MAPS_API_KEY` or a credentials file
+  ([ADR 0013](docs/decisions/0013-make-0-9-0-the-final-release.md)); this replaces the credential storage of 0.8.0
+  and earlier.
+- **CLI-11:** Say it is deprecated ([ADR 0013](docs/decisions/0013-make-0-9-0-the-final-release.md), Stack ADR 0022):
+  every run writes a `DEPRECATED` warning naming `github.com/snaphop/snaphop-cli` first on stderr, without changing
+  the exit status, `schema` answers `deprecated`, and `go.mod` carries the `// Deprecated:` comment.
 
 ## 4. Build and distribution
 
@@ -52,8 +53,8 @@ SnapHop Maps' MCP server. [Traceability](docs/requirements-traceability.md) conn
 
 ## 5. Scope
 
-The CLI owns parsing, transport, diagnostics, credential storage and skill distribution. It does not own map
+The CLI owns parsing, transport, diagnostics and skill distribution. It does not own map
 validation, storage, rendering, the browser widget, publication or delivery infrastructure, identity policies,
-account retention or installation limits. It does not cache or reconstruct service results, host a viewer,
+accounts, members, API tokens or installation limits. It does not cache or reconstruct service results, host a viewer,
 provision an installation, or test against production. Consult `guide` and `tools` on the selected local
 installation for its current contract; change the service before extending named map operations here.

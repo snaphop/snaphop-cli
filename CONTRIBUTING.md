@@ -1,7 +1,7 @@
 # Contributing
 
 Thank you for helping with the SnapHop Maps CLI. Read [AGENTS.md](AGENTS.md) for the invariants every change keeps,
-[SECURITY.md](SECURITY.md) before touching how keys are found, kept or sent, and the decision records in
+[SECURITY.md](SECURITY.md) before touching how API tokens are found or sent, and the decision records in
 [docs/decisions](docs/decisions) before changing how the CLI reaches the service. AI coding agents follow the same
 rules; `CLAUDE.md` and `GEMINI.md` point them to `AGENTS.md`. Read [REQUIREMENTS.md](REQUIREMENTS.md),
 [DESIGN.md](DESIGN.md), [CODE_REVIEW.md](CODE_REVIEW.md) and the [documentation index](docs/README.md) for the
@@ -29,10 +29,10 @@ To try a change against a real service, run SnapHop Maps locally with its `scrip
 
 ```sh
 make build
-SNAPHOP_MAPS_URL=http://localhost:8084 SNAPHOP_MAPS_CREDENTIALS=/tmp/dev-credentials.json bin/snaphop-maps ping
+SNAPHOP_MAPS_URL=http://localhost:8084 SNAPHOP_TOKEN="$LOCAL_TOKEN" bin/snaphop-maps ping
 ```
 
-Never register agents or publish maps on production to test a change.
+`$LOCAL_TOKEN` is a token the local control plane issued. Never publish maps on production to test a change.
 
 ## Make a change
 

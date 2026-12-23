@@ -5,7 +5,7 @@
 Before making changes:
 
 1. Read `AGENTS.md` for the invariants, the build, and the coverage and testing rules.
-2. Follow `SECURITY.md` for the binding boundaries on keys, the credentials file and CI.
+2. Follow `SECURITY.md` for the binding boundaries on API tokens, transport and CI.
 3. Read `REQUIREMENTS.md`, `docs/architecture.md` and `DESIGN.md` for the CLI contract, and the ADRs indexed in
    `docs/decisions/README.md` before changing how the CLI reaches the service.
 4. Follow `CODE_REVIEW.md` for reviews and `docs/operations.md` before release work.
