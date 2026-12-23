@@ -238,7 +238,9 @@ func (inv *invocation) address(raw, source string) (string, *Problem) {
 	if legacyHost(service) {
 		return "", inv.legacy(source)
 	}
-	if u, _ := url.Parse(service); u.Path != "" {
+	// service is scheme://host[:port][/path], whose host holds no slash, so the path is what follows
+	// the first slash after the scheme; it is not parsed again.
+	if strings.Contains(strings.TrimPrefix(strings.TrimPrefix(service, "https://"), "http://"), "/") {
 		return service, nil
 	}
 	if inv.product.Slug == "maps" {
@@ -272,10 +274,12 @@ func serviceURL(raw, source string) (string, error) {
 		return "", fmt.Errorf("%s is not an http(s) address of a service, without credentials, query or fragment", named)
 	}
 	// No SnapHop address needs a host outside ASCII, and one that Go's resolver would fold into another,
-	// such as a fullwidth dot or letter, would get past every check of the host by name.
+	// such as a fullwidth dot or letter, would get past every check of the host by name. Nor does one
+	// need a percent sign, as an IPv6 zone such as [fe80::1%25en0] has, whose address could not be
+	// spelled again as one URL.
 	for _, b := range []byte(u.Hostname()) {
-		if b >= 0x80 {
-			return "", fmt.Errorf("%s names a host with characters outside ASCII; give its ASCII (punycode) form", named)
+		if b >= 0x80 || b == '%' {
+			return "", fmt.Errorf("%s names a host with characters outside ASCII or a percent sign, such as an IPv6 zone; give its ASCII (punycode) form, without a zone", named)
 		}
 	}
 	if scheme == "http" && !loopback(u.Hostname()) {
@@ -305,10 +309,14 @@ func onHost(service, other string) bool {
 
 // snapHopHost says whether an address, which serviceURL has checked, is on snaphop.ai or any host under it, whatever its case, port,
 // path or trailing dot: SnapHop's own services, none of which is a VM host's proxy.
+// An address that cannot be parsed counts as SnapHop's, so that nothing is sent to it as a proxy.
 func snapHopHost(service string) bool {
-	u, _ := url.Parse(service)
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	return host == "snaphop.ai" || strings.HasSuffix(host, ".snaphop.ai")
+	u, err := url.Parse(service)
+	host := ""
+	if err == nil {
+		host = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	}
+	return err != nil || host == "snaphop.ai" || strings.HasSuffix(host, ".snaphop.ai")
 }
 
 func loopback(host string) bool {

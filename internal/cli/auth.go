@@ -236,7 +236,10 @@ func (inv *invocation) secret(kept credentials.Token) (string, *Problem) {
 	}
 	if err != nil {
 		return "", &Problem{Code: "KEPT_TOKEN_UNREADABLE", Message: "Cannot read the token kept for " + kept.Workspace + ": " + err.Error() + ". Nothing was sent.",
-			Hint: "Sign in again with `snaphop auth login --with-token --workspace " + kept.Workspace + "`, or set $SNAPHOP_TOKEN."}
+			Hint: "Sign in again with `snaphop auth login --with-token --workspace " + kept.Workspace + "`, or set $SNAPHOP_TOKEN. A token kept by a build before " +
+				"items were named for their API is in an item named \"" + kept.Workspace + "@" + kept.MCPURL + "\" of the service " + keychainService +
+				", which is never read: delete it with `security delete-generic-password -s " + keychainService + " -a ITEM` on macOS, `secret-tool clear service " +
+				keychainService + " account ITEM` on Linux, or Credential Manager on Windows, and revoke its token on " + DashboardURL + "."}
 	}
 	inv.known = append(inv.known, token)
 	return token, nil
@@ -471,8 +474,14 @@ func authLogout(inv *invocation) int {
 		}
 	}
 	chain, _ := inv.keychain()
-	if kept.Storage != credentials.StorageFile && chain != nil && chain.name() == kept.Storage {
+	switch {
+	case kept.Storage == credentials.StorageFile:
+	case chain != nil && chain.name() == kept.Storage:
 		inv.removeCopy(chain, *kept)
+	default:
+		inv.warn(Problem{Code: "KEYCHAIN_COPY_NOT_REMOVED", Message: "The token is in " + kept.Storage + ", which cannot be reached here, so its item was not removed.",
+			Hint: "The token may still be live: revoke it on " + DashboardURL + " (API tokens), and remove the item named \"" + account(*kept) + "\" of the service " +
+				keychainService + " from " + kept.Storage + " where it can be reached."})
 	}
 	store, err := inv.store()
 	if err == nil {

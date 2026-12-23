@@ -294,7 +294,9 @@ func TestAnItemNamedTheOldWayIsNeverRead(t *testing.T) {
 	h, chain := keychainHarness(t, "linux", s)
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}, true)
 	chain.secrets["ws_1@"+s.server.URL] = controlPlaneToken
-	h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	if p := h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Hint, `"ws_1@`+s.server.URL+`"`) || !strings.Contains(p.Hint, "secret-tool clear") {
+		t.Fatalf("hint %q", p.Hint)
+	}
 	h.stdin = strings.NewReader(otherToken)
 	if o := h.run("auth", "login", "--with-token", "--workspace", "ws_1"); strings.Join(o.warnings(t), " ") != "PREVIOUS_TOKEN_NOT_REVOKED" {
 		t.Fatalf("login: %s %s", o.stdout, o.stderr)
@@ -324,6 +326,15 @@ func TestAKeychainCopyThatStaysIsReported(t *testing.T) {
 	o = h.run("auth", "login", "--with-token", "--workspace", "ws_2")
 	if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED CREDENTIALS_IN_FILE" {
 		t.Fatalf("login: %s %s", o.stdout, o.stderr)
+	}
+	// A token kept in the keychain but not recorded in the file is revoked, and its item that stays is said.
+	chain.lie = false
+	path, _ := credentials.DefaultPath(h.config)
+	unlockable(t, path)
+	h.stdin = strings.NewReader(otherToken)
+	o = h.run("auth", "login", "--with-token", "--workspace", "ws_3")
+	if p := o.failure(t, exitNotKept, "TOKEN_NOT_KEPT"); p.Revoked == nil || !*p.Revoked || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED" {
+		t.Fatalf("login: %s", o.stderr)
 	}
 }
 
@@ -379,10 +390,12 @@ func TestAKeptTokenThatCannotBeReadSendsNothing(t *testing.T) {
 	if p := h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Message, "not a token") {
 		t.Fatalf("error %+v", p)
 	}
-	// Logout still forgets it, and says it was not revoked.
-	p := h.run("auth", "logout").failure(t, exitFailure, "TOKEN_NOT_REVOKED")
-	if p.Revoked == nil || *p.Revoked {
-		t.Fatalf("error %+v", p)
+	// Logout still forgets it, and says it was not revoked, and that its item, out of reach, stays.
+	o := h.run("auth", "logout")
+	p := o.failure(t, exitFailure, "TOKEN_NOT_REVOKED")
+	if p.Revoked == nil || *p.Revoked || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED" || !strings.Contains(o.stderr, "may still be live") ||
+		!strings.Contains(o.stderr, `ws_1@`+s.server.URL+` api=`) {
+		t.Fatalf("logout: %s", o.stderr)
 	}
 	if out := h.run("workspace", "list").success(t); len(out["workspaces"].([]any)) != 1 || out["active"] != nil {
 		t.Fatalf("list %v", out)

@@ -51,7 +51,8 @@ The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which rep
 - An address refused for credentials, a query or a fragment is no longer quoted in the error, and a host outside
   ASCII, such as one with a fullwidth letter or dot, is refused.
 - A kept token's keychain item is named for its API as well as its workspace and MCP host. An item that cannot
-  be removed is a `KEYCHAIN_COPY_NOT_REMOVED` warning.
+  be removed, or that `auth logout` cannot reach, is a `KEYCHAIN_COPY_NOT_REMOVED` warning.
+- A host with a percent sign, such as an IPv6 zone (`https://[fe80::1%25en0]`), is refused with `INVALID_URL`.
 
 ### Removed
 

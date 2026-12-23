@@ -316,14 +316,25 @@ func TestABadAddressHidesItsSecrets(t *testing.T) {
 func TestAHostOutsideASCIIIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{"https://mcp.snaphop.\uff41\uff49", "https://mcp.snaphop.ai\u3002", "https://mcp\uff0esnaphop.ai", "https://mcp.snaphop\uff61ai",
-		"https://mcp.snaphop.%EF%BD%81i"} {
+		"https://mcp.snaphop.%EF%BD%81i", "https://[fe80::1%25en0]", "https://[fe80::1%25en0]:8443/maps"} {
 		_, h := mapsHarness(t, never(t))
+		if p := h.maps("list-maps", "--url", raw).failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "outside ASCII") {
+			t.Fatalf("%s: %+v", raw, p)
+		}
 		if p := h.maps("list-maps", "--url", raw+"/maps").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, "outside ASCII") {
 			t.Fatalf("%s: %+v", raw, p)
 		}
 		h = newHarness(t, nil)
 		h.vars["SNAPHOP_AGENT_SESSION"], h.vars["SNAPHOP_MCP_URL"] = "ses_abcdefgh", raw
 		h.maps("list-maps").failure(t, exitUsage, "INVALID_URL")
+	}
+}
+
+// TestAnUnparsableAddressIsSnapHops: snapHopHost, given what serviceURL never gives, refuses it.
+func TestAnUnparsableAddressIsSnapHops(t *testing.T) {
+	t.Parallel()
+	if !snapHopHost("https://[fe80::1%en0]") || snapHopHost("https://proxy.example") {
+		t.Fatal("snapHopHost")
 	}
 }
 
