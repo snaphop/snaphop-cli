@@ -25,6 +25,10 @@ ADRs [0001](docs/decisions/0001-call-the-mcp-server-for-parity.md) and
 `tools` is the product's live `tools/list`, with each tool's JSON Schema; `call TOOL --args JSON` calls any tool;
 `guide` is the product's own instructions for agents; `ping` checks it answers.
 
+`call` on `jobrobot` and `sign` has no `--yes` guard yet. Their tool files are not included in this build, so it
+cannot tell which of their tools are destructive and calls any of them without asking for `--yes`. On `maps`, both
+`withdraw-map` and `call withdraw_map` need it.
+
 Local commands: `products` (what this build knows, offline), `auth` (keep a token, see which would be sent, revoke
 it), `workspace` (list or choose the kept tokens' workspaces), `verify-release` (check a downloaded release's
 signature), `skill` (the Agent Skill: print, install or pack it), `schema` (all of this as JSON), `version` and
@@ -48,6 +52,10 @@ already trust:
 ```sh
 snaphop verify-release ~/Downloads/snaphop-v0.10.0 --tag v0.10.0
 ```
+
+Download into a directory of its own: `verify-release` refuses one that holds anything `SHA256SUMS` does not list.
+A build that is no tagged release, such as one from `go build`, cannot tell an older release, and says so with
+`OLDER_NOT_CHECKED`.
 
 Or with OpenSSL 3.5 or newer, then the manifest's `tag` and `sha256sums` by eye, then the files:
 
@@ -147,7 +155,7 @@ document per line. `code` is the product's own when it refused, and `hint` the n
 | Status | Meaning |
 | --- | --- |
 | 0 | Done. |
-| 1 | This program could not do its own part, such as running `$SNAPHOP_TOKEN_COMMAND`, reading a kept token or verifying a release. Nothing was sent. |
+| 1 | This program could not do its own part, such as running `$SNAPHOP_TOKEN_COMMAND`, reading a kept token or verifying a release. Nothing was sent to a product. `auth logout` may still have revoked the token before it failed to forget it; `error.message` says whether. |
 | 2 | The command line or the environment is wrong or incomplete. Nothing was sent. |
 | 3 | The product refused and changed nothing. `PERSON_REQUIRED` means only a person can do it, on dash. |
 | 4 | The exchange failed. Unless `error.outcomeKnown` is true, it may have been carried out; `error.hint` says what to check. |

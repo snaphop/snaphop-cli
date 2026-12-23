@@ -23,12 +23,15 @@ The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which rep
 - `snaphop auth login --with-token --workspace ws_...`, which reads a token from standard input and keeps it in the
   macOS keychain, the Secret Service or the Windows Credential Manager, never through a command line, or else in a
   `0600` file with a `CREDENTIALS_IN_FILE` warning, bound to the control plane it is for (ADR 0016). `auth status`
-  says where a command's token comes from, never the token; `auth logout` revokes it and forgets it.
+  says where a command's token comes from, never the token; `auth logout` revokes it and forgets it. Signing in
+  again for the same workspace revokes the token it replaces, or warns `PREVIOUS_TOKEN_NOT_REVOKED`.
 - `snaphop workspace list` and `snaphop workspace use ws_...`, and `--workspace` for one command.
 - Exit status 8: a proposal waiting for a person, printed with its dash link, with a `PROPOSED` warning not to
   repeat it (ADR 0018). `PERSON_REQUIRED` is a refusal, exit status 3, with the product's reason.
 - `snaphop verify-release DIR`, which checks a release's ML-DSA-65 signature over `release-manifest.txt`, its tag,
-  its `SHA256SUMS` and then its files (ADR 0020), and `scripts/release-manifest.sh`, which writes the manifest.
+  its `SHA256SUMS` and then its files (ADR 0020), and `scripts/release-manifest.sh`, which writes the manifest. It
+  refuses a directory holding anything `SHA256SUMS` does not list (`UNLISTED_FILE`), and a build that is no tagged
+  release warns `OLDER_NOT_CHECKED`, since it cannot tell an older release.
 
 ### Changed
 
@@ -44,6 +47,8 @@ The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which rep
   address is `NO_TOKEN`, or `TOKEN_NOT_FOR_ADDRESS` when one is bound elsewhere. The control plane's refusal of a
   token keeps its own code, `TOKEN_INVALID`.
 - An answer is redacted of any secret the run holds, standard output included.
+- A program this one runs, `$SNAPHOP_TOKEN_COMMAND`'s or a keychain's, gets no `SNAPHOP_` variable.
+- An address refused for credentials or a query is no longer quoted in the error.
 
 ### Removed
 

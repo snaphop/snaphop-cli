@@ -110,6 +110,10 @@ snaphop maps ping
 `tools` lists each tool with the JSON Schema of its arguments; `call TOOL --args JSON` calls one. `guide` returns
 the product's own instructions: read it before a product's first call. `ping` checks it answers.
 
+`call` on `jobrobot` and `sign` has no `--yes` guard yet: this build has no copy of their tool files, so it cannot
+tell which of their tools are destructive, and calls any of them straight away. Before calling a Job Robot or Sign
+tool that deletes, sends or withdraws something, read its annotations in `tools` and ask the user first.
+
 ## When a person must confirm
 
 Some actions are proposed, not done: exit **8**, with stdout holding the product's answer and its `link` to

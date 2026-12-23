@@ -38,7 +38,10 @@ snaphop-build-deploy's CLI Release builds the release and leaves it a draft, and
   `DIR`: the signature, with Go's `crypto/mldsa`, against a key built into the binary whose DER's SHA-256 the
   manifest names; that the manifest is exactly the format above; that its `tag` is the one asked for, and not older
   than the running program unless `--allow-older`; that `SHA256SUMS` is the one it signs; and only then each file
-  `SHA256SUMS` lists that is in `DIR`, reporting those missing. It fails, exit 1, if no listed file was there.
+  `SHA256SUMS` lists that is in `DIR`, reporting those missing. It fails, exit 1, if no listed file was there, or if
+  `DIR` holds anything but the manifest, its signature, `SHA256SUMS` and files it lists (`UNLISTED_FILE`). A build
+  that is no tagged release, such as `dev` or a pseudo-version, cannot tell an older release: it warns
+  `OLDER_NOT_CHECKED` and answers `olderChecked: false`.
 - Keys are listed in `internal/cli/release.go` as PEM. A second is added before the first is retired, and a manifest
   names the one that signed it. No key exists yet: the owner makes the first before 0.10.0 is published, and a
   build without one answers `NO_RELEASE_KEY`.
@@ -51,6 +54,7 @@ snaphop-build-deploy's CLI Release builds the release and leaves it a draft, and
 
 - Tests sign throwaway ML-DSA-65 keys made in memory and refuse every changed byte, wrong context, untrusted or
   smaller key, older or other tag, changed `SHA256SUMS`, changed file and link out of the directory. A manifest
-  signed by OpenSSL 3.5 with a throwaway key was verified by `verify-release` before 0.10.0.
+  signed by OpenSSL 3.5 with a throwaway key was verified by `verify-release` before 0.10.0, and a test does the
+  same, and refuses another context, wherever OpenSSL 3.5 or later is on `PATH`.
 - The macOS and Windows binaries stay unsigned by their platforms.
 - #1123's inventory records the signature and its key.

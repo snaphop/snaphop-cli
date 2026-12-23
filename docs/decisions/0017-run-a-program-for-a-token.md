@@ -16,7 +16,10 @@ Accepted 2026-12-23. Carries out decision 5 of Stack ADR 0022 for `$SNAPHOP_TOKE
   refused with `INVALID_TOKEN_COMMAND`, exit status 2, before anything runs.
 - The program is run directly, with no shell, once per command that sends a credential, and only when the command
   goes to the address an environment token is for: `--url` elsewhere runs nothing (`TOKEN_NOT_FOR_ADDRESS`). It gets
-  no standard input, at most 10 seconds, and is waited for at most one more second after it ends.
+  no standard input, at most 10 seconds, and is waited for at most one more second after it ends. It gets this
+  program's environment without any `SNAPHOP_` variable, so `$SNAPHOP_TOKEN`, `$SNAPHOP_AGENT_SESSION`,
+  `$SNAPHOP_MAPS_API_KEY` and the rest never reach it; so do the keychains' command lines, `security` and
+  `secret-tool`.
 - Its standard output is read up to 4 KiB, and must be one SnapHop API token of the documented shape and at most a
   newline. Its standard error is discarded and never echoed, since it may hold a secret.
 - A failure is `TOKEN_COMMAND_FAILED`, exit status 1, nothing sent, saying only how the program ended: it did not
@@ -27,11 +30,12 @@ Accepted 2026-12-23. Carries out decision 5 of Stack ADR 0022 for `$SNAPHOP_TOKE
   `https://mcp.snaphop.ai/<product>`, as `$SNAPHOP_TOKEN` is.
 - `$SNAPHOP_AGENT_SESSION`, a `ses_` value, is sent as `SnapHop-Agent-Session` with no `Authorization`, only to
   `$SNAPHOP_MCP_URL/<product>`, the host's proxy. It is refused (`AGENT_SESSION_WITHOUT_PROXY`, exit status 2) when
-  `$SNAPHOP_MCP_URL` is unset or names `mcp.snaphop.ai` itself, so a session never goes there, and
-  `$SNAPHOP_MAPS_URL` is not that proxy.
+  `$SNAPHOP_MCP_URL` is unset or names `snaphop.ai` or any host under it, whatever its case, port or trailing dot, so
+  a session never goes to one of SnapHop's own services, and `$SNAPHOP_MAPS_URL` is not that proxy.
 
 ## Consequences
 
 - Tests run the real runner on a helper program that writes a token to standard output and a secret to standard
   error, floods its output, sleeps past its deadline and exits 3, and check that no secret appears in any output.
+  Another helper prints the `SNAPHOP_` variables it was given, and must print none.
 - A program the user names runs with their rights; naming it is their trust decision, as a shell alias would be.

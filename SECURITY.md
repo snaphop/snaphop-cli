@@ -22,7 +22,7 @@ downloaded release is the one its maintainers signed.
 
 - A credential MUST be sent only to the address it is bound to (ADRs 0004, 0016 and 0017):
   - `$SNAPHOP_AGENT_SESSION` only as `SnapHop-Agent-Session`, with no `Authorization`, to `$SNAPHOP_MCP_URL/<product>`,
-    and never when `$SNAPHOP_MCP_URL` is unset or names `mcp.snaphop.ai`;
+    and never when `$SNAPHOP_MCP_URL` is unset or names `snaphop.ai` or a host under it;
   - the token `$SNAPHOP_TOKEN_COMMAND` prints, and `$SNAPHOP_TOKEN`, only to `$SNAPHOP_MCP_URL/<product>` or else
     `https://mcp.snaphop.ai/<product>`, or for `maps` to `$SNAPHOP_MAPS_URL` while the alias is built;
   - a kept token only to the MCP host it was kept for, and revoked only at the API it was kept for. With another
@@ -35,10 +35,13 @@ downloaded release is the one its maintainers signed.
   through `secret-tool`, which reads the secret from standard input, and the Windows Credential Manager directly.
 - `$SNAPHOP_TOKEN_COMMAND` MUST be a JSON array, run with no shell, for at most 10 seconds, with at most 4 KiB of its
   output read, which MUST be one token. Its standard error MUST be discarded and never echoed, and what it printed
-  MUST NOT be shown.
+  MUST NOT be shown. It, and every keychain command line, MUST run without any `SNAPHOP_` variable in its
+  environment.
 - A kept token MUST be in the system keychain where one can be reached, read back to check, or else in a file
   written whole, renamed into place under a lock, with mode `0600`, with a warning. A file others could read MUST be
-  made private, with a warning. A token received but not kept MUST be revoked, and the error MUST say whether it was.
+  made private, with a warning. A keychain that fails the read-back MUST be left without the token. A token received
+  but not kept MUST be revoked, and the error MUST say whether it was. A token replaced by a new `auth login` for the
+  same workspace and control plane MUST be revoked, or a `PREVIOUS_TOKEN_NOT_REVOKED` warning given.
   `auth logout` MUST forget the token even when it cannot revoke it, and say it stays valid.
 - No output may contain a token or a session: not standard output, not errors, warnings, hints or `auth status`. A
   secret the run holds is redacted everywhere it writes, the answer included; anything shaped like a SnapHop token is
@@ -46,14 +49,15 @@ downloaded release is the one its maintainers signed.
 - Every https request MUST be TLS 1.3 offering only `X25519MLKEM768`, and MUST be refused if the connection used
   anything else (ADR 0019). There is no opt-out. Plain http MUST go only to a loopback address, and `localhost` MUST be
   dialled at a loopback address whatever a resolver says. The CLI MUST NOT follow redirects, and MUST NOT go to the
-  host `maps.snaphop.ai`.
+  host `maps.snaphop.ai`. An address refused for credentials or a query MUST NOT be quoted back in the error.
 - An answer that arrived but could not be read MUST be reported with `outcomeKnown` false: the tool may have run.
 - The CLI MUST NOT confirm anything for a person. `--yes` MUST exist only for a tool its product marks
   `destructiveHint: true` explicitly. A proposal MUST exit 8 and say not to repeat it.
 - The CLI MUST NOT execute anything a product returns or render it as markup. Its output is JSON.
 - `verify-release` MUST check the ML-DSA-65 signature, under the context `snaphop-cli-release` and with a key built
-  in, before trusting any field of the manifest; then the tag, refusing an older release unless `--allow-older`;
-  then `SHA256SUMS`; and only then the files, through no link out of the directory (ADR 0020). The signing key MUST
+  in, before trusting any field of the manifest; then the tag, refusing an older release unless `--allow-older`, or
+  saying it cannot when the build is no tagged release; then `SHA256SUMS`; and only then the files, through no link
+  out of the directory, refusing anything in it that `SHA256SUMS` does not list (ADR 0020). The signing key MUST
   NOT reach any GitHub workflow, and MUST NOT be committed.
 - `skill install` MUST write only the skill's own files, in its own directory, inside the home or `--project`
   directory, MUST NOT follow a link out of it, MUST refuse a skill directory that is a link, and MUST replace a link
