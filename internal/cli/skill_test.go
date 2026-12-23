@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snaphop/snaphop-maps-cli/skills"
+	"github.com/snaphop/snaphop-cli/skills"
 )
 
 func skillText(t *testing.T) string {

@@ -6,7 +6,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/snaphop/snaphop-maps-cli/internal/mcp"
+	"github.com/snaphop/snaphop-cli/internal/mcp"
 )
 
 const about = `snaphop-maps publishes interactive web maps with plain-text markers at a stable link and as

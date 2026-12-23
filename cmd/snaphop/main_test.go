@@ -13,10 +13,10 @@ func TestMainExitsWithTheStatus(t *testing.T) {
 	code := -1
 	exit = func(status int) { code = status }
 	for args, want := range map[string]int{"version": 0, "frobnicate": 2} {
-		os.Args = []string{"snaphop-maps", args}
+		os.Args = []string{"snaphop", args}
 		main()
 		if code != want {
-			t.Fatalf("snaphop-maps %s exited %d, want %d", args, code, want)
+			t.Fatalf("snaphop %s exited %d, want %d", args, code, want)
 		}
 	}
 }

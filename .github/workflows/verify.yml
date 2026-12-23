@@ -39,16 +39,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           make -j "$(nproc)" \
-            dist/snaphop-maps-linux-amd64 dist/snaphop-maps-linux-arm64 \
-            dist/snaphop-maps-darwin-amd64 dist/snaphop-maps-darwin-arm64 \
-            dist/snaphop-maps-windows-amd64.exe dist/snaphop-maps-windows-arm64.exe
+            dist/snaphop-linux-amd64 dist/snaphop-linux-arm64 \
+            dist/snaphop-darwin-amd64 dist/snaphop-darwin-arm64 \
+            dist/snaphop-windows-amd64.exe dist/snaphop-windows-arm64.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         # A refused upload, such as one over the artifact storage quota, must not fail the checks.
         continue-on-error: true
         with:
-          name: snaphop-maps-binaries
-          path: dist/snaphop-maps-*
+          name: snaphop-binaries
+          path: dist/snaphop-*
           retention-days: 7
 
   # Race tests and the same coverage floor on the other systems, whose file system and links, as skill install

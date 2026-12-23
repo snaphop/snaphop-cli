@@ -38,14 +38,14 @@ func TestEveryRunSaysItIsDeprecated(t *testing.T) {
 	}
 }
 
-// TestTheModuleIsDeprecated: go install and go get report the comment while 0.9.0 is the newest tag.
-func TestTheModuleIsDeprecated(t *testing.T) {
+// TestTheModulePath: snaphop-cli is its own module, and nothing deprecates it (Stack ADR 0022).
+func TestTheModulePath(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "// Deprecated: use " + Successor + "\nmodule github.com/snaphop/snaphop-maps-cli\n"; !strings.HasPrefix(string(data), want) {
+	if want := "module github.com/snaphop/snaphop-cli\n"; !strings.HasPrefix(string(data), want) || strings.Contains(string(data), "Deprecated") {
 		t.Fatalf("go.mod starts %q, want %q", string(data)[:min(len(data), 120)], want)
 	}
 }

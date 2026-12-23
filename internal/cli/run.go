@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snaphop/snaphop-maps-cli/internal/mcp"
+	"github.com/snaphop/snaphop-cli/internal/mcp"
 )
 
 // DefaultURL is SnapHop Maps' MCP server behind SnapHop's control plane, where commands go unless

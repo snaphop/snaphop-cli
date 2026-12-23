@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snaphop/snaphop-maps-cli/internal/atomicfile"
-	"github.com/snaphop/snaphop-maps-cli/skills"
+	"github.com/snaphop/snaphop-cli/internal/atomicfile"
+	"github.com/snaphop/snaphop-cli/skills"
 )
 
 // skillClient is where one client looks for skills, under the user's home directory or a project.

@@ -1,5 +1,5 @@
-// Command snaphop-maps is SnapHop Maps from the command line, for AI agents. Run it without
-// arguments for help, or `snaphop-maps schema` for the same as JSON.
+// Command snaphop is SnapHop from the command line, for AI agents. Run it without
+// arguments for help, or `snaphop schema` for the same as JSON.
 package main
 
 import (
@@ -9,7 +9,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/snaphop/snaphop-maps-cli/internal/cli"
+	"github.com/snaphop/snaphop-cli/internal/cli"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
