@@ -5,6 +5,8 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-23
+
 This is the last release of `snaphop-maps` (ADR 0013, Stack ADR 0022). The `snaphop` command, from
 `github.com/snaphop/snaphop-cli`, replaces it.
 
