@@ -1,31 +1,31 @@
 # Configuration
 
-Use `snaphop-maps schema` for every command and flag, and `snaphop-maps help COMMAND` for one command.
-The authoritative global flag definitions are in [`internal/cli/commands.go`](../internal/cli/commands.go).
+Use `snaphop schema` for every product, command and flag, and `snaphop help PRODUCT COMMAND` for one command. The
+authoritative global flags and environment are in [`internal/cli/commands.go`](../internal/cli/commands.go).
 
 | Setting | Default and behavior |
 | --- | --- |
-| `--url`, `SNAPHOP_MAPS_URL` | `https://mcp.snaphop.ai/maps`; the flag selects the service for this invocation. An address with a path is the MCP server itself; `/mcp` is added to a bare one. The host `maps.snaphop.ai` is refused |
-| `SNAPHOP_TOKEN` | A SnapHop API token from `https://dash.snaphop.ai`, sent only to `SNAPHOP_MAPS_URL`'s service, or the default |
-| `--api-key` | A token in place of `SNAPHOP_TOKEN`, sent to the service `--url` names; every use warns `SECRET_ON_COMMAND_LINE` |
+| `--url` | none; one product's MCP server, for this command alone. An address with a path is the server; a bare one is a control plane's MCP host, or for `maps` a Maps plane, at `/mcp`. No credential goes to it unless it is the address that credential is bound to |
+| `--workspace` | the active workspace; which kept token to send, as `ws_...`. A credential from the environment wins, with a warning |
 | `--timeout` | `60s`, a positive Go duration |
-| `--pretty` | Off; indent stdout JSON when set; stderr stays one JSON document per line |
+| `--pretty` | off; indent stdout JSON; stderr stays one JSON document per line |
+| `SNAPHOP_MCP_URL` | `https://mcp.snaphop.ai`; another control plane's MCP host. A kept token for another plane is not sent to it |
+| `SNAPHOP_API_URL` | `https://api.snaphop.ai`; that control plane's API. With `SNAPHOP_MCP_URL` set and this not, nothing goes to `api.snaphop.ai`, and `auth login` refuses |
+| `SNAPHOP_MAPS_URL` | none; SnapHop Maps' server alone, winning over `SNAPHOP_MCP_URL` for `maps`, until the alias goes |
+| `SNAPHOP_AGENT_SESSION` | none; a contained VM's `ses_` session, sent only to `SNAPHOP_MCP_URL`, the host's proxy |
+| `SNAPHOP_TOKEN_COMMAND` | none; a JSON array naming a program that prints one token, run with no shell for at most 10 seconds |
+| `SNAPHOP_TOKEN` | none; a SnapHop API token from `https://dash.snaphop.ai` |
 
-`SNAPHOP_TOKEN` is bound to the environment's service, `SNAPHOP_MAPS_URL` or else `https://mcp.snaphop.ai/maps`, not
-to a service selected only by `--url` ([ADR 0012](decisions/0012-reach-maps-behind-the-control-plane.md)). 0.9.0
-reads no SnapHop Maps API key: `SNAPHOP_MAPS_API_KEY`, `SNAPHOP_MAPS_CREDENTIALS`, `--credentials` and the
-credentials file are gone ([ADR 0013](decisions/0013-make-0-9-0-the-final-release.md)). See
-[SECURITY.md](../SECURITY.md) before changing these rules. HTTPS is required except for loopback HTTP, and
-`localhost` is always dialled at `127.0.0.1` or `::1`; redirects are refused.
+The credential order is `SNAPHOP_AGENT_SESSION`, `SNAPHOP_TOKEN_COMMAND`, `SNAPHOP_TOKEN`, then the kept token. Kept
+tokens are in the system keychain, or in `<config dir>/snaphop/credentials.json` (`os.UserConfigDir`: `~/.config`
+on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows), recorded with the control plane they
+are for ([ADR 0016](decisions/0016-keep-tokens-in-the-keychain.md)). See [SECURITY.md](../SECURITY.md) before
+changing these rules. TLS 1.3 with `X25519MLKEM768` alone is required except for loopback http, `localhost` is
+always dialled at `127.0.0.1` or `::1`, and redirects are refused.
 
-`--args` accepts an object inline, from `@file`, or from `-` for stdin; explicit flags override its fields.
-JSON input from files and stdin and network responses are bounded at 8 MiB. Relative input, project and output paths
-resolve against the invocation's working directory.
+`--args` accepts an object inline, from `@file`, or from `-` for stdin; explicit flags override its fields. JSON
+input and network responses are bounded at 8 MiB. Relative paths resolve against the invocation's working
+directory.
 
-Offline `help`, `version`, `schema` and `skill` need neither a valid URL nor a timeout. `credentials` inspects
-configuration without revealing a token. Installation-specific limits and map defaults come from the service's
-`guide`, `tools` and `get-installation`, not local configuration.
-
-For development, set `SNAPHOP_MAPS_URL` to a local plane, such as `http://localhost:8084`, or to a local control
-plane's MCP address for Maps, with its path, and `SNAPHOP_TOKEN` to a token it issued. Never use production
-publication to verify a change.
+`products`, `help`, `version`, `schema`, `skill`, `workspace` and `verify-release` need neither a valid address nor
+a timeout. Product limits and defaults come from each product's `guide` and `tools`, not local configuration.

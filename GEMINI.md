@@ -1,6 +1,6 @@
 # GEMINI.md
 
-`AGENTS.md` is the canonical source of truth for the SnapHop Maps CLI.
+`AGENTS.md` is the canonical source of truth for the SnapHop CLI.
 
 Before making changes:
 

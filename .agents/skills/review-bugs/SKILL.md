@@ -1,6 +1,6 @@
 ---
 name: review-bugs
-description: Review and resolve the complete SnapHop Maps CLI bug queue when asked to review, triage, validate or fix all bug reports. Investigate reports, fix valid defects when authorized, and recommend resolutions with evidence.
+description: Review and resolve the complete SnapHop CLI bug queue when asked to review, triage, validate or fix all bug reports. Investigate reports, fix valid defects when authorized, and recommend resolutions with evidence.
 ---
 
 # Review Bugs
@@ -14,13 +14,13 @@ Read [AGENTS.md](../../../AGENTS.md), [SECURITY.md](../../../SECURITY.md),
 [CONTRIBUTING.md](../../../CONTRIBUTING.md), [DESIGN.md](../../../DESIGN.md),
 [architecture](../../../docs/architecture.md), [operations](../../../docs/operations.md),
 [traceability](../../../docs/requirements-traceability.md) and the [decision index](../../../docs/decisions/README.md).
-The GitHub repository is `snaphop/snaphop-maps-cli`; use an available connector or `gh`.
+The GitHub repository is `snaphop/snaphop-cli`; use an available connector or `gh`.
 Suspected vulnerabilities follow the private reporting policy, with no public exploit details or secrets.
 
 List every open issue with the organization's Bug type or the `bug` label, excluding pull requests:
 
 ```bash
-gh api --paginate 'repos/snaphop/snaphop-maps-cli/issues?state=open&per_page=100' \
+gh api --paginate 'repos/snaphop/snaphop-cli/issues?state=open&per_page=100' \
   --jq '.[] | select(.pull_request == null) | select(.type.name == "Bug" or any(.labels[]; .name == "bug")) | [.number, .title] | @tsv'
 ```
 
@@ -41,7 +41,7 @@ Check the requirements, configuration defaults and accepted ADRs before deciding
 
 Separate CLI parsing, transport, key selection, storage and output defects from service validation, publication,
 viewer, account or delivery defects. The CLI must not implement a service workaround that breaks MCP parity.
-A fix on `main` may still need a CLI release; a viewer defect belongs in snaphop-maps and may need republication.
+A fix on `main` may still need a CLI release; a product defect, such as a Maps viewer defect, belongs in that product.
 
 Classify each report as **valid**, **invalid** (intended, unsupported, already resolved or duplicate), or **blocked**
 (missing evidence or authority). Configuration can reveal a real usability defect. Cite concrete tests, code,
@@ -51,7 +51,7 @@ configuration or ADRs; missing information is not evidence of invalidity.
 
 When fixing is authorized, implement the smallest complete change in the owning package. Add parallel regression
 coverage against `internal/cli/harness_test.go`, including refusal paths. Do not mutate package state except in
-`cmd/snaphop-maps/main_test.go`. Update the command table and local tool fixture for changed service tools;
+`cmd/*/main_test.go`. Copy a changed product tool file and regenerate the table (ADR 0015);
 keep the embedded usage skill in step with interface changes. Update changelog, affected docs and traceability,
 and record material decisions. The standard-library rule and 100.0% statement floor remain binding.
 
