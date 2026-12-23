@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -20,6 +22,8 @@ var (
 const (
 	credTypeGeneric         = 1
 	credPersistLocalMachine = 2
+	// credMaxGenericTargetName is CRED_MAX_GENERIC_TARGET_NAME_LENGTH, in UTF-16 units.
+	credMaxGenericTargetName = 32767
 )
 
 // credentialW is CREDENTIALW.
@@ -50,10 +54,14 @@ func target(account string) *uint16 {
 	return name
 }
 
+// store keeps the secret under the item's name alone: UserName, which Windows caps at 513 characters,
+// is left out, so that a long address cannot make it fail.
 func (credentialManager) store(_ context.Context, account, secret string) error {
-	user, _ := syscall.UTF16PtrFromString(account)
+	if name := keychainService + ":" + account; len(utf16.Encode([]rune(name))) > credMaxGenericTargetName {
+		return errors.New("its item's name is longer than the Credential Manager's 32767 characters")
+	}
 	blob := []byte(secret)
-	item := credentialW{Type: credTypeGeneric, TargetName: target(account), UserName: user, Persist: credPersistLocalMachine,
+	item := credentialW{Type: credTypeGeneric, TargetName: target(account), Persist: credPersistLocalMachine,
 		CredentialBlobSize: uint32(len(blob)), CredentialBlob: unsafe.SliceData(blob)}
 	if ok, _, err := procCredWriteW.Call(uintptr(unsafe.Pointer(&item)), 0); ok == 0 {
 		return err

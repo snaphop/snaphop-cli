@@ -224,12 +224,13 @@ func (inv *invocation) kept(pl plane) (*credentials.Token, *Problem, int) {
 func (inv *invocation) secret(kept credentials.Token) (string, *Problem) {
 	token := kept.Secret
 	var err error
+	hint := "Sign in again with `snaphop auth login --with-token --workspace " + kept.Workspace + "`, or set $SNAPHOP_TOKEN."
 	if kept.Storage != credentials.StorageFile {
 		var chain keychain
 		if chain, _ = inv.keychain(); chain == nil || chain.name() != kept.Storage {
 			err = errors.New("it is in " + kept.Storage + ", which cannot be reached here")
-		} else {
-			token, err = chain.load(inv.ctx, account(kept))
+		} else if token, err = chain.load(inv.ctx, account(kept)); err != nil {
+			hint += " " + oldItems(kept)
 		}
 	}
 	if err == nil && !tokenShape.MatchString(token) {
@@ -237,14 +238,28 @@ func (inv *invocation) secret(kept credentials.Token) (string, *Problem) {
 	}
 	if err != nil {
 		return "", &Problem{Code: "KEPT_TOKEN_UNREADABLE", Message: "Cannot read the token kept for " + kept.Workspace + ": " + err.Error() + ". Nothing was sent.",
-			Hint: "Sign in again with `snaphop auth login --with-token --workspace " + kept.Workspace + "`, or set $SNAPHOP_TOKEN. A token kept by a build before " +
-				"items were named for their API is in an item named \"" + kept.Workspace + "@" + kept.MCPURL + "\" of the service " + keychainService +
-				", which is never read: delete it with `security delete-generic-password -s " + keychainService + " -a ITEM` on macOS, `secret-tool clear service " +
-				keychainService + " account ITEM` on Linux, or Credential Manager on Windows, and revoke its token on " + DashboardURL + "."}
+			Hint: hint}
 	}
 	inv.known = append(inv.known, token)
 	return token, nil
 }
+
+// oldItems says where a token kept by an unreleased build of 0.10.0 may be, in an item named the way
+// it named them, which this build never reads, and how to delete it.
+func oldItems(kept credentials.Token) string {
+	names := []string{kept.Workspace + "@" + kept.MCPURL, kept.Workspace + "@" + kept.MCPURL + " api=" + kept.APIURL}
+	var commands []string
+	for _, name := range names {
+		commands = append(commands, "`security delete-generic-password -s "+keychainService+" -a "+shellQuote(name)+"` or `secret-tool clear service "+
+			keychainService+" account "+shellQuote(name)+"`")
+	}
+	return "If an earlier build of snaphop 0.10.0 kept it, it is in an item named " + shellQuote(names[0]) + " or " + shellQuote(names[1]) +
+		" of the service " + keychainService + ", which is never read: revoke its token on " + DashboardURL + ", and delete the item with " +
+		strings.Join(commands, ", or ") + ", or in Credential Manager on Windows (" + keychainService + ":NAME)."
+}
+
+// shellQuote quotes a word for a POSIX shell.
+func shellQuote(word string) string { return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'" }
 
 // account names a kept token in the keychain: its workspace, its MCP host and its API, as Find matches
 // a kept token, so that no two kept tokens share an item, and a token read from an item is always

@@ -32,18 +32,22 @@ The keychain, per system, keeping the secret off every command line:
 `ACCOUNT` is `WORKSPACE@MCP-URL api=API-URL sha256=DIGEST`, where `DIGEST` is the lowercase hex SHA-256 of
 `WORKSPACE@MCP-URL api=API-URL` exactly as written. The readable part names the workspace, MCP host and API a kept
 token is found by, so a person can tell the items apart; a space separates its parts, which no address the CLI
-accepts holds. The digest makes the name unique even to a keychain that matches names without regard to case, as
-the Windows Credential Manager may: `ws_Ab` and `ws_ab`, or addresses whose paths differ only in case, give digests
-that differ in more than case, so no two kept tokens ever share an item, and a token read from an item is always the
-one kept for that workspace and the API it is then sent to, to be revoked or replaced. Items named as builds of this
+accepts holds. The digest makes the name unique even to a keychain that matches names without regard to case, as the
+Windows Credential Manager may: `ws_Ab` and `ws_ab`, or addresses whose paths differ only in case, give digests that
+differ in more than case, so no two kept tokens ever share an item, and a token read from an item is always the one
+kept for that workspace and the API it is then sent to, to be revoked or replaced. Items named as builds of this
 branch named them before, `WORKSPACE@MCP-URL` or the readable part alone, were never released and are never read:
 their kept token is refused unsent (`KEPT_TOKEN_UNREADABLE`) until the person signs in again, and the item may be
-removed by hand. Every program runs with no shell, for at most 10 seconds, with its standard error
-discarded. After storing, the token is read back and compared: a keychain whose command line says it kept what it
-did not leaves the token in the file instead, and its item is removed; an item that cannot be removed, then or on
-`auth logout`, is a `KEYCHAIN_COPY_NOT_REMOVED` warning. So is a token kept in a keychain that `auth logout` cannot
-reach, whose token it can then neither read nor revoke: the warning says the token may still be live. Signing in again for the same workspace, MCP host and API
-revokes the token kept before, or warns `PREVIOUS_TOKEN_NOT_REVOKED`.
+removed by hand. On Windows the item's `UserName`, which Windows caps at 513 characters, is not set, so a long
+address cannot fail it; a name past `TargetName`'s 32767 characters is refused. On macOS the `security -i` line is
+refused past 4000 bytes: Apple's `security` reads each interactive line into a 4096-byte buffer and reads what does
+not fit as the next command. A refused name keeps the token in the file, with `CREDENTIALS_IN_FILE` saying why.
+Every program runs with no shell, for at most 10 seconds, with its standard error discarded. After storing, the
+token is read back and compared: a keychain whose command line says it kept what it did not leaves the token in the
+file instead, and its item is removed; an item that cannot be removed, then or on `auth logout`, is a
+`KEYCHAIN_COPY_NOT_REMOVED` warning. So is a token kept in a keychain that `auth logout` cannot reach, whose token
+it can then neither read nor revoke: the warning says the token may still be live. Signing in again for the same
+workspace, MCP host and API revokes the token kept before, or warns `PREVIOUS_TOKEN_NOT_REVOKED`.
 
 Where no keychain is reachable (`secret-tool` not installed, no session bus, a build for another system), or it
 failed, the token goes in `<user config dir>/snaphop/credentials.json`: written whole and renamed into place under

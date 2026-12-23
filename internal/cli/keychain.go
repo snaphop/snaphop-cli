@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -24,6 +25,11 @@ const (
 	// host and API.
 	keychainService = "snaphop-cli"
 	keychainLabel   = "SnapHop CLI token"
+	// maxSecurityLine bounds a line given to security -i. Its interactive mode reads each line into a
+	// static buffer of MAX_LINE_LEN, 4096 bytes in Apple's source (SecurityTool/macOS/security.c and
+	// readline.c), stopping at 4095 without an error, and reads the rest as the next command. A line
+	// longer than this is refused here, well short of that.
+	maxSecurityLine = 4000
 	// macSecurity is macOS's keychain command line, at its fixed path, never one PATH finds.
 	macSecurity = "/usr/bin/security"
 	// maxKeychainOutput bounds what a keychain's command line may print.
@@ -90,7 +96,11 @@ func securityLine(words ...string) (string, error) {
 		}
 		quoted[i] = `"` + word + `"`
 	}
-	return strings.Join(quoted, " ") + "\n", nil
+	line := strings.Join(quoted, " ") + "\n"
+	if len(line) > maxSecurityLine {
+		return "", fmt.Errorf("its command for security -i is longer than the %d bytes security reads as one line", maxSecurityLine)
+	}
+	return line, nil
 }
 
 // secretService is the freedesktop Secret Service, as GNOME Keyring and KWallet serve it, through

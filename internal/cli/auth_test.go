@@ -326,7 +326,8 @@ func TestAnItemNamedTheOldWayIsNeverRead(t *testing.T) {
 	// Both earlier namings: WORKSPACE@MCP-URL, and the same with its API but without the digest.
 	chain.secrets["ws_1@"+s.server.URL] = controlPlaneToken
 	chain.secrets["ws_1@"+s.server.URL+" api="+s.server.URL] = controlPlaneToken
-	if p := h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Hint, `"ws_1@`+s.server.URL+`"`) || !strings.Contains(p.Hint, "secret-tool clear") {
+	if p := h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Hint, `'ws_1@`+s.server.URL+`'`) ||
+		!strings.Contains(p.Hint, `secret-tool clear service snaphop-cli account 'ws_1@`+s.server.URL+` api=`+s.server.URL+`'`) {
 		t.Fatalf("hint %q", p.Hint)
 	}
 	h.stdin = strings.NewReader(otherToken)
@@ -359,14 +360,50 @@ func TestAKeychainCopyThatStaysIsReported(t *testing.T) {
 	if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED CREDENTIALS_IN_FILE" {
 		t.Fatalf("login: %s %s", o.stdout, o.stderr)
 	}
-	// A token kept in the keychain but not recorded in the file is revoked, and its item that stays is said.
+	// A token kept in the keychain but not recorded in the file is revoked, and its item removed, or, where
+	// it cannot be, said to stay.
 	chain.lie = false
 	path, _ := credentials.DefaultPath(h.config)
 	unlockable(t, path)
-	h.stdin = strings.NewReader(otherToken)
-	o = h.run("auth", "login", "--with-token", "--workspace", "ws_3")
-	if p := o.failure(t, exitNotKept, "TOKEN_NOT_KEPT"); p.Revoked == nil || !*p.Revoked || strings.Join(o.warnings(t), " ") != "KEYCHAIN_COPY_NOT_REMOVED" {
-		t.Fatalf("login: %s", o.stderr)
+	for _, fail := range []string{"", "clear"} {
+		chain.fail = fail
+		before := len(s.received())
+		h.stdin = strings.NewReader(otherToken)
+		o = h.run("auth", "login", "--with-token", "--workspace", "ws_3")
+		p := o.failure(t, exitNotKept, "TOKEN_NOT_KEPT")
+		item := account(credentials.Token{Workspace: "ws_3", MCPURL: s.server.URL, APIURL: s.server.URL})
+		_, stays := chain.secrets[item]
+		want := map[string]string{"": "", "clear": "KEYCHAIN_COPY_NOT_REMOVED"}[fail]
+		if p.Revoked == nil || !*p.Revoked || strings.Join(o.warnings(t), " ") != want || stays != (fail == "clear") ||
+			strings.Contains(o.stdout+o.stderr, otherToken) || strings.Contains(o.stdout+o.stderr, "aB3-aB3") {
+			t.Fatalf("fail %q: item stays %v; %s", fail, stays, o.stderr)
+		}
+		if r := s.received()[before:]; len(r) != 1 || r[0].Method != http.MethodDelete || r[0].Auth != "Bearer "+otherToken {
+			t.Fatalf("fail %q: requests %+v", fail, r)
+		}
+	}
+}
+
+// TestALineTooLongForSecurityIsRefused: a name that would make security -i's line longer than it reads
+// whole keeps the token in the file instead, saying why, and never runs security with it.
+func TestALineTooLongForSecurityIsRefused(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "darwin", s)
+	h.vars["SNAPHOP_MCP_URL"] = s.server.URL + "/" + strings.Repeat("p", 4000)
+	h.stdin = strings.NewReader(controlPlaneToken)
+	o := h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+	if out := o.success(t); out["storage"] != "file" || !strings.Contains(o.stderr, "longer than the 4000 bytes") || slices.ContainsFunc(chain.argv, func(argv []string) bool {
+		return slices.Equal(argv, []string{macSecurity, "-i"})
+	}) {
+		t.Fatalf("login %s %s", o.stdout, o.stderr)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	t.Parallel()
+	if got := shellQuote("a b'c"); got != `'a b'\''c'` {
+		t.Fatalf("%s", got)
 	}
 }
 
@@ -415,11 +452,15 @@ func TestAKeptTokenThatCannotBeReadSendsNothing(t *testing.T) {
 	s := controlPlane(t, revoked)
 	h, chain := keychainHarness(t, "linux", s)
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "macos-keychain"}, true)
-	h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE")
+	// The hint about items named the old way is only for a keychain that was reached and had no item.
+	if p := h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); strings.Contains(p.Hint, "earlier build") {
+		t.Fatalf("hint %q", p.Hint)
+	}
 	ws2 := credentials.Token{Workspace: "ws_2", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}
 	keep(t, h, ws2, false)
 	chain.secrets[account(ws2)] = "garbage"
-	if p := h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Message, "not a token") {
+	if p := h.maps("list-maps", "--workspace", "ws_2").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Message, "not a token") ||
+		strings.Contains(p.Hint, "earlier build") {
 		t.Fatalf("error %+v", p)
 	}
 	// Logout still forgets it, and says it was not revoked, and that its item, out of reach, stays.
