@@ -1,0 +1,7 @@
+{
+  "product": "maps",
+  "file": "maps.json",
+  "commit": "5e3587c2d03df3366fa318c1d4a2a80be3c5e7b2",
+  "sha256": "b5e493f77e1d359d2a5da0a2bc02374c1431a35bd50ad8b9fe628c3a2ca6d53f",
+  "note": "McpTools.PLATFORM's tools/list, from snaphop-maps-cli 0.9.0's internal/cli/testdata/tools.json. snaphop-maps commits no docs/mcp-tools.json yet (Stack ADR 0022, decision 4); copy that file here once it does."
+}
