@@ -7,20 +7,20 @@ Tests use the fake service in `internal/cli/harness_test.go`. For an actual MCP 
 snaphop-maps project's local plane with its `scripts/dev.sh`, then run:
 
 ```sh
-bin/snaphop-maps ping --url http://localhost:8084 --credentials /tmp/maps-cli-dev-credentials.json
-bin/snaphop-maps tools --url http://localhost:8084 --pretty
+export SNAPHOP_MAPS_URL=http://localhost:8084 SNAPHOP_TOKEN="$LOCAL_TOKEN"
+bin/snaphop-maps ping
+bin/snaphop-maps tools --pretty
 ```
 
 When the service changes `McpTools.java`, refresh `internal/cli/testdata/tools.json` from that local plane's
 `tools --pretty` output and update the command table until `TestEveryToolIsACommand` passes. Update the usage
-skill with changed commands and behavior. Do not register or publish on production to test.
+skill with changed commands and behavior. Do not publish on production to test.
 
-## Credentials and failed exchanges
+## Tokens and failed exchanges
 
-Keep credentials out of source control, logs and transcripts. `credentials` describes which source would be used
-without printing the key. `register-agent` and `replace-key` save before printing unless given `--no-save`; do not register again with
-`--overwrite` as routine recovery. Exit 6 means the new key was returned but could not be kept; protect that
-answer. Exit 7 means output failed; follow its hint about what was saved.
+Keep API tokens out of source control, logs and transcripts. `credentials` says where the token would come from
+without printing it. Nothing is kept on disk, and exit status 6 is unused since 0.9.0. Exit 7 means output failed;
+follow its hint about whether the request was carried out.
 
 After a timeout or unreadable response, inspect `outcomeKnown` and follow the hint before repeating a mutation.
 A publication refusal with exit 5 keeps the draft on stdout. The service decides how publication can recover.
@@ -34,6 +34,8 @@ separate Verify job; see
 [verification](verification.md) and [security/README.md](../security/README.md).
 
 A maintainer presses **Maps CLI Release** in snaphop-build-deploy ([ADR 0008](decisions/0008-release-from-snaphop-build-deploy.md)).
+0.9.0 is the last release ([ADR 0013](decisions/0013-make-0-9-0-the-final-release.md)): after it, the repository is
+archived once snaphop-cli 0.10.0 is out, and nothing more is released from here.
 No workflow in this public repository publishes or holds a write token. Only if that workflow cannot run and a
 maintainer asks, follow the exact fallback in [CONTRIBUTING.md](../CONTRIBUTING.md). Keep the release scripts and
 `make -j dist` working. Publish only artifacts built from the accepted tag, with `SHA256SUMS`. Releases after

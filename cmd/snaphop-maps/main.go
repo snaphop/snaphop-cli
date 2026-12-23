@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
-	"time"
 
 	"github.com/snaphop/snaphop-maps-cli/internal/cli"
 )
@@ -20,20 +19,18 @@ var version = "dev"
 var exit = os.Exit
 
 func main() {
-	// A reader of standard output that goes away must not end the process before it has done its part,
-	// such as keeping a key it was issued: writing then fails, and the failure is reported.
+	// A reader of standard output that goes away must not end the process before it has done its part:
+	// writing then fails, and the failure is reported.
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := cli.Run(ctx, cli.Env{
-		Args:      os.Args[1:],
-		Stdin:     os.Stdin,
-		Stdout:    os.Stdout,
-		Stderr:    os.Stderr,
-		Getenv:    os.Getenv,
-		ConfigDir: os.UserConfigDir,
-		HomeDir:   os.UserHomeDir,
-		Now:       time.Now,
-		Version:   cli.Version(version, debug.ReadBuildInfo),
+		Args:    os.Args[1:],
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+		Getenv:  os.Getenv,
+		HomeDir: os.UserHomeDir,
+		Version: cli.Version(version, debug.ReadBuildInfo),
 	})
 	stop()
 	exit(code)

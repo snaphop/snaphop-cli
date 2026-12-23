@@ -10,34 +10,32 @@ import (
 )
 
 const about = `snaphop-maps publishes interactive web maps with plain-text markers at a stable link and as
-embeddable HTML, through SnapHop Maps (https://maps.snaphop.ai). It is built for AI agents: each
-command is one tool of the service's MCP server, standard output is one JSON document, and a
-failure is one JSON error on standard error with an exit status saying what kind it was.`
+embeddable HTML, through SnapHop Maps behind SnapHop's control plane (https://mcp.snaphop.ai/maps).
+It is built for AI agents: each command is one tool of the service's MCP server, standard output is
+one JSON document, and a failure is one JSON error on standard error with an exit status saying
+what kind it was.`
 
-const controlPlane = `With a SnapHop API token, which a workspace's owner or admin creates on
-https://dash.snaphop.ai (API tokens), set $SNAPHOP_TOKEN to it: commands then go to SnapHop Maps
-behind the control plane, at https://mcp.snaphop.ai/maps, in the token's workspace, and need no
-registration. There, people, invitations and tokens are managed on the dashboard, and the commands
-marked legacyOnly in the schema are refused. An API_MOVED error means a SnapHop Maps API key no
-longer works: its hint says what to do.`
+const deprecated = `snaphop-maps is deprecated, and 0.9.0 is its last release. The snaphop command, from
+github.com/snaphop/snaphop-cli, replaces it: ` + "`snaphop maps COMMAND`" + ` will do what
+` + "`snaphop-maps COMMAND`" + ` does. Every run says so on standard error, as a DEPRECATED warning
+that changes no exit status.`
 
 const start = `Start:
-  snaphop-maps register-agent --name "Your agent"   # once: opens an account and keeps its key
+  export SNAPHOP_TOKEN=...   # an API token a workspace's owner or admin creates on
+                             # https://dash.snaphop.ai (API tokens)
   snaphop-maps create-map --name "Coffee in Lisbon" \
     --markers '[{"position": [-9.1427, 38.7107], "title": "A Brasileira"}]'
   # published.page in the answer is the link to give a person.
 
 Positions are [longitude, latitude]: longitude first. Text is plain, never HTML or Markdown.
-The account is deleted, and its maps taken down, after limits.inactivityDays days without a
-request; get-map returns a map's whole draft, to keep what you need. invite-person invites the
-person you work for by a link you give them, never by email, and while a person who joined
-remains, the account is not deleted. Replace the key with replace-key before its expiresAt.
-` + "`snaphop-maps schema`" + ` describes all of this as JSON.`
+The token decides the workspace. People, invitations and API tokens are managed on
+https://dash.snaphop.ai. An API_MOVED error means a SnapHop Maps API key was sent somewhere:
+none works any more. ` + "`snaphop-maps schema`" + ` describes all of this as JSON.`
 
 // overview is the program's help.
 func overview() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n\nCommands:\n", about, start, controlPlane)
+	fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n\nCommands:\n", about, deprecated, start)
 	for _, cmd := range commands() {
 		fmt.Fprintf(&b, "  %-18s %s\n", cmd.Name, cmd.Summary)
 	}
@@ -70,7 +68,7 @@ func commandHelp(cmd *command) string {
 		b.WriteString("\nFlags:\n")
 		writeFlags(&b, cmd.Flags)
 	}
-	fmt.Fprintf(&b, "\nExample:\n  %s\n\nGlobal flags: --url, --api-key, --credentials, --timeout, --pretty. See `snaphop-maps help`.\n", cmd.Example)
+	fmt.Fprintf(&b, "\nExample:\n  %s\n\nGlobal flags: --url, --api-key, --timeout, --pretty. See `snaphop-maps help`.\n", cmd.Example)
 	return b.String()
 }
 
@@ -105,17 +103,21 @@ func runSchema(inv *invocation) int {
 		"description":     strings.Join(strings.Fields(about), " "),
 		"protocolVersion": mcp.ProtocolVersion,
 		"defaultUrl":      DefaultURL,
-		"controlPlaneUrl": ControlPlaneURL,
 		"dashboardUrl":    DashboardURL,
-		"commands":        commands(),
-		"globalFlags":     globalFlags,
-		"environment":     environment,
-		"exitStatuses":    exitStatuses,
-		"skillClients":    skillClients,
+		"deprecated": map[string]string{
+			"successor": Successor,
+			"command":   "snaphop maps",
+			"message":   deprecation.Message,
+		},
+		"commands":     commands(),
+		"globalFlags":  globalFlags,
+		"environment":  environment,
+		"exitStatuses": exitStatuses,
+		"skillClients": skillClients,
 		"output": map[string]string{
 			"stdout":  "On success, one JSON document: the tool's structured result, exactly as the service gave it.",
 			"stderr":  `On failure, {"error": {"code", "message", "hint", ...}}; a warning is {"warning": {...}}. One JSON document per line.`,
-			"secrets": "register-agent and replace-key keep the new apiKey in the credentials file, unless given --no-save, and then print it on standard output; no other output holds a key or an API token.",
+			"secrets": "No output holds an API token. This program keeps none: it sends --api-key or $SNAPHOP_TOKEN as an Authorization header.",
 		},
 	})
 	return inv.answer(document)

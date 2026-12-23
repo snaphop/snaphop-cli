@@ -5,19 +5,19 @@ when evidence is missing. Whole-queue reviews follow [`review-prs`](.agents/skil
 
 ## Review concerns, in order
 
-1. **Keys and transport:** enforce [SECURITY.md](SECURITY.md). Keys go only to their intended service, over HTTPS
-   except loopback, without redirects. Errors and warnings reveal no key. Caller-supplied `apiKey` stays an argument.
-2. **Credential integrity:** private, atomic writes; bounded locking; no lost account or concurrent replacement;
-   preflight saving and keep-before-print ordering; no link traversal during credential or skill writes.
+1. **Tokens and transport:** enforce [SECURITY.md](SECURITY.md). Tokens go only to their intended service, as a
+   header, over HTTPS except loopback, without redirects, never to `maps.snaphop.ai`. Errors and warnings reveal no
+   token, and `--api-key` always warns. An `apiKey` in `--args` is refused before sending.
+2. **Nothing kept:** no credential is written or read from disk; no link traversal during skill writes.
 3. **MCP parity:** one service operation, unchanged structured results and the same tool arguments. No service
    validation, fitted-view or publication logic copied here. Change the command table and refresh the local
    tool-list fixture when the service changes; check named commands, help and `schema` together.
 4. **Agent recovery:** stable exit statuses and error codes, correct `outcomeKnown`, useful retry guidance and
-   confirmation switches. Publication refusal, key-saving failure and output failure have distinct outcomes.
+   confirmation switches. Publication refusal and output failure have distinct outcomes; exit status 6 stays unused.
 5. **Parsing and hostile input:** flags, positional arguments, JSON files and stdin send exactly the intended
    arguments or fail before transport. Enforce size limits and preserve plain-text map content.
 6. **Structure and dependencies:** only standard-library runtime dependencies; an added dependency needs an ADR.
-   Keep responsibilities in CLI, MCP transport, credentials and atomic-file packages.
+   Keep responsibilities in CLI, MCP transport and atomic-file packages.
 7. **Tests and documentation:** cover success and refusal paths through parallel tests against the fake service.
    Mutate package state only in `cmd/snaphop-maps/main_test.go`. The statement floor is 100.0% and never drops.
    Keep requirements, traceability, design, configuration, operations, decisions, changelog and usage skill current.
