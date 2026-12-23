@@ -29,18 +29,16 @@ The keychain, per system, keeping the secret off every command line:
 | Linux and the BSDs | the freedesktop Secret Service (GNOME Keyring, KWallet), through `secret-tool` from `PATH` | `secret-tool store --label=LABEL service snaphop-cli account ACCOUNT` reads the secret from standard input; `lookup` prints it. |
 | Windows | the Credential Manager, through `CredWriteW`, `CredReadW` and `CredDeleteW` in `advapi32.dll` | `syscall`, with no program run: a generic credential named `snaphop-cli:ACCOUNT`, persisted for the local machine. |
 
-`ACCOUNT` is `WORKSPACE@MCP-URL api=API-URL`: the workspace, MCP host and API a kept token is found by, so that
-two kept tokens never share an item, and a token read from an item is always the one kept for the API it is then
-sent to, to be revoked or replaced. A space separates the addresses, which no address the CLI accepts holds. An item
-named `WORKSPACE@MCP-URL`, as builds of this branch before 2026-12-23's review named it, is never read: its kept
-token is refused unsent (`KEPT_TOKEN_UNREADABLE`) until the person signs in again, and the item may be removed by
-hand. No release ever named items that way. The Windows Credential Manager may match target names without regard
-to case, so two kept tokens whose names differ only in case, such as for `ws_Ab` and `ws_ab`, or an address path
-spelled in another case, could share an item there. That stays within the rule this naming is for: the CLI spells
-the scheme and host of each address in lower case, so names that differ only in case are for the same MCP host and
-the same API, and a token read from such an item is only ever sent to, or revoked at, the API it was kept for. At
-worst a command on Windows would act with the other workspace's token on that same control plane, which needs two
-workspace ids that differ only in case. Every program runs with no shell, for at most 10 seconds, with its standard error
+`ACCOUNT` is `WORKSPACE@MCP-URL api=API-URL sha256=DIGEST`, where `DIGEST` is the lowercase hex SHA-256 of
+`WORKSPACE@MCP-URL api=API-URL` exactly as written. The readable part names the workspace, MCP host and API a kept
+token is found by, so a person can tell the items apart; a space separates its parts, which no address the CLI
+accepts holds. The digest makes the name unique even to a keychain that matches names without regard to case, as
+the Windows Credential Manager may: `ws_Ab` and `ws_ab`, or addresses whose paths differ only in case, give digests
+that differ in more than case, so no two kept tokens ever share an item, and a token read from an item is always the
+one kept for that workspace and the API it is then sent to, to be revoked or replaced. Items named as builds of this
+branch named them before, `WORKSPACE@MCP-URL` or the readable part alone, were never released and are never read:
+their kept token is refused unsent (`KEPT_TOKEN_UNREADABLE`) until the person signs in again, and the item may be
+removed by hand. Every program runs with no shell, for at most 10 seconds, with its standard error
 discarded. After storing, the token is read back and compared: a keychain whose command line says it kept what it
 did not leaves the token in the file instead, and its item is removed; an item that cannot be removed, then or on
 `auth logout`, is a `KEYCHAIN_COPY_NOT_REMOVED` warning. So is a token kept in a keychain that `auth logout` cannot
@@ -75,6 +73,8 @@ answer any of them too. Short token lifetimes, 24 hours by default, bound that.
 
 ## Consequences
 
+- `TestWorkspacesThatDifferInCaseHaveItemsOfTheirOwn` keeps `ws_Ab` and `ws_ab` in a fake keychain that matches
+  names without regard to case, and checks that each is sent only its own token.
 - `TestAKeychainItemIsOnlyItsOwnAPIs` keeps tokens for one workspace and MCP host under two APIs and checks that
   neither API ever sees the other's token.
 - `TestATokenIsKeptInTheKeychainAndNeverAnArgument` runs each path's program calls against a fake and fails if any

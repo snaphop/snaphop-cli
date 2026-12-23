@@ -29,6 +29,8 @@ type fakeKeychain struct {
 	fail string
 	// lie makes lookup give back something other than what was stored.
 	lie bool
+	// fold matches names without regard to case, as the Windows Credential Manager may.
+	fold bool
 }
 
 func newFakeKeychain() *fakeKeychain { return &fakeKeychain{secrets: map[string]string{}} }
@@ -52,6 +54,9 @@ func (k *fakeKeychain) run(_ context.Context, argv []string, stdin []byte, _ int
 	}
 	if action == k.fail {
 		return nil, errors.New(action + " failed")
+	}
+	if k.fold {
+		account = strings.ToLower(account)
 	}
 	switch action {
 	case "store":
@@ -286,6 +291,31 @@ func TestAKeychainItemIsOnlyItsOwnAPIs(t *testing.T) {
 	}
 }
 
+// TestWorkspacesThatDifferInCaseHaveItemsOfTheirOwn, in a keychain that matches names without regard to
+// case: ws_Ab and ws_ab never share an item, and neither is ever sent the other's token.
+func TestWorkspacesThatDifferInCaseHaveItemsOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	s := controlPlane(t, revoked)
+	h, chain := keychainHarness(t, "linux", s)
+	chain.fold = true
+	tokens := map[string]string{"ws_Ab": controlPlaneToken, "ws_ab": otherToken}
+	for _, workspace := range []string{"ws_Ab", "ws_ab"} {
+		h.stdin = strings.NewReader(tokens[workspace])
+		if o := h.run("auth", "login", "--with-token", "--workspace", workspace); o.success(t)["storage"] != "secret-service" || len(o.warnings(t)) != 0 {
+			t.Fatalf("login %s: %s", workspace, o.stderr)
+		}
+	}
+	if len(chain.secrets) != 2 {
+		t.Fatalf("the keychain holds %v", chain.secrets)
+	}
+	for _, workspace := range []string{"ws_Ab", "ws_ab", "ws_Ab"} {
+		h.maps("list-maps", "--workspace", workspace).success(t)
+		if r := s.received()[len(s.received())-1]; r.Auth != "Bearer "+tokens[workspace] {
+			t.Fatalf("%s sent %q", workspace, r.Auth)
+		}
+	}
+}
+
 // TestAnItemNamedTheOldWayIsNeverRead: an item named WORKSPACE@MCP-URL, as builds before items were
 // named for their API too, is not read: the token is refused unsent, and nothing is revoked with it.
 func TestAnItemNamedTheOldWayIsNeverRead(t *testing.T) {
@@ -293,7 +323,9 @@ func TestAnItemNamedTheOldWayIsNeverRead(t *testing.T) {
 	s := controlPlane(t, revoked)
 	h, chain := keychainHarness(t, "linux", s)
 	keep(t, h, credentials.Token{Workspace: "ws_1", MCPURL: s.server.URL, APIURL: s.server.URL, Storage: "secret-service"}, true)
+	// Both earlier namings: WORKSPACE@MCP-URL, and the same with its API but without the digest.
 	chain.secrets["ws_1@"+s.server.URL] = controlPlaneToken
+	chain.secrets["ws_1@"+s.server.URL+" api="+s.server.URL] = controlPlaneToken
 	if p := h.maps("list-maps").failure(t, exitFailure, "KEPT_TOKEN_UNREADABLE"); !strings.Contains(p.Hint, `"ws_1@`+s.server.URL+`"`) || !strings.Contains(p.Hint, "secret-tool clear") {
 		t.Fatalf("hint %q", p.Hint)
 	}

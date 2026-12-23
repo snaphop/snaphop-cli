@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -248,9 +249,12 @@ func (inv *invocation) secret(kept credentials.Token) (string, *Problem) {
 // account names a kept token in the keychain: its workspace, its MCP host and its API, as Find matches
 // a kept token, so that no two kept tokens share an item, and a token read from an item is always
 // the one kept for the API it is sent to. A space separates them, which no address serviceURL gives
-// holds. An item named as builds before this one named it, WORKSPACE@MCP-URL, is never read.
+// holds. A keychain may match names without regard to case, as the Windows Credential Manager does,
+// so the name ends in the lowercase hex SHA-256 of the exact three, which differs for workspaces such as
+// ws_Ab and ws_ab under any case folding. An item named as builds before this one named it is never read.
 func account(kept credentials.Token) string {
-	return kept.Workspace + "@" + kept.MCPURL + " api=" + kept.APIURL
+	triple := kept.Workspace + "@" + kept.MCPURL + " api=" + kept.APIURL
+	return triple + " sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(triple)))
 }
 
 // removeCopy removes a kept token's item from the keychain, and warns when that fails, since the
