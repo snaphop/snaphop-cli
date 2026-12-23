@@ -39,7 +39,9 @@ downloaded release is the one its maintainers signed.
   environment.
 - A kept token MUST be in the system keychain where one can be reached, read back to check, or else in a file
   written whole, renamed into place under a lock, with mode `0600`, with a warning. A file others could read MUST be
-  made private, with a warning. A keychain that fails the read-back MUST be left without the token. A token received
+  made private, with a warning. Each workspace, MCP host and API MUST have a keychain item of its own, and a token
+  MUST NOT be read from an item named for another API. A keychain that fails the read-back MUST be left without
+  the token, or a warning given. A token received
   but not kept MUST be revoked, and the error MUST say whether it was. A token replaced by a new `auth login` for the
   same workspace and control plane MUST be revoked, or a `PREVIOUS_TOKEN_NOT_REVOKED` warning given.
   `auth logout` MUST forget the token even when it cannot revoke it, and say it stays valid.
@@ -49,7 +51,8 @@ downloaded release is the one its maintainers signed.
 - Every https request MUST be TLS 1.3 offering only `X25519MLKEM768`, and MUST be refused if the connection used
   anything else (ADR 0019). There is no opt-out. Plain http MUST go only to a loopback address, and `localhost` MUST be
   dialled at a loopback address whatever a resolver says. The CLI MUST NOT follow redirects, and MUST NOT go to the
-  host `maps.snaphop.ai`. An address refused for credentials or a query MUST NOT be quoted back in the error.
+  host `maps.snaphop.ai`. An address refused for credentials, a query or a fragment MUST NOT be quoted back in the error, and a host
+  outside ASCII MUST be refused.
 - An answer that arrived but could not be read MUST be reported with `outcomeKnown` false: the tool may have run.
 - The CLI MUST NOT confirm anything for a person. `--yes` MUST exist only for a tool its product marks
   `destructiveHint: true` explicitly. A proposal MUST exit 8 and say not to repeat it.

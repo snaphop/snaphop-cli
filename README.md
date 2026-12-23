@@ -53,8 +53,10 @@ already trust:
 snaphop verify-release ~/Downloads/snaphop-v0.10.0 --tag v0.10.0
 ```
 
-Download into a directory of its own: `verify-release` refuses one that holds anything `SHA256SUMS` does not list.
-A build that is no tagged release, such as one from `go build`, cannot tell an older release, and says so with
+Download into a directory of its own: `verify-release` refuses one that holds anything `SHA256SUMS` does not list,
+with `UNLISTED_FILE`. That includes a stray `.DS_Store` that Finder left, and a partial download such as
+`snaphop-linux-amd64.part` or `.crdownload`: remove it, or download into a new directory. A build that is no tagged
+release, such as one from `go build`, cannot tell an older release: unless `--tag` names the release, it says so with
 `OLDER_NOT_CHECKED`.
 
 Or with OpenSSL 3.5 or newer, then the manifest's `tag` and `sha256sums` by eye, then the files:

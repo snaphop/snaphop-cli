@@ -48,7 +48,10 @@ The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which rep
   token keeps its own code, `TOKEN_INVALID`.
 - An answer is redacted of any secret the run holds, standard output included.
 - A program this one runs, `$SNAPHOP_TOKEN_COMMAND`'s or a keychain's, gets no `SNAPHOP_` variable.
-- An address refused for credentials or a query is no longer quoted in the error.
+- An address refused for credentials, a query or a fragment is no longer quoted in the error, and a host outside
+  ASCII, such as one with a fullwidth letter or dot, is refused.
+- A kept token's keychain item is named for its API as well as its workspace and MCP host. An item that cannot
+  be removed is a `KEYCHAIN_COPY_NOT_REMOVED` warning.
 
 ### Removed
 

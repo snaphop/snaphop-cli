@@ -29,9 +29,16 @@ The keychain, per system, keeping the secret off every command line:
 | Linux and the BSDs | the freedesktop Secret Service (GNOME Keyring, KWallet), through `secret-tool` from `PATH` | `secret-tool store --label=LABEL service snaphop-cli account ACCOUNT` reads the secret from standard input; `lookup` prints it. |
 | Windows | the Credential Manager, through `CredWriteW`, `CredReadW` and `CredDeleteW` in `advapi32.dll` | `syscall`, with no program run: a generic credential named `snaphop-cli:ACCOUNT`, persisted for the local machine. |
 
-`ACCOUNT` is `WORKSPACE@MCP-URL`. Every program runs with no shell, for at most 10 seconds, with its standard error
+`ACCOUNT` is `WORKSPACE@MCP-URL api=API-URL`: the workspace, MCP host and API a kept token is found by, so that
+two kept tokens never share an item, and a token read from an item is always the one kept for the API it is then
+sent to, to be revoked or replaced. A space separates the addresses, which no address the CLI accepts holds. An item
+named `WORKSPACE@MCP-URL`, as builds of this branch before 2026-12-23's review named it, is never read: its kept
+token is refused unsent (`KEPT_TOKEN_UNREADABLE`) until the person signs in again, and the item may be removed by
+hand. No release ever named items that way. Every program runs with no shell, for at most 10 seconds, with its standard error
 discarded. After storing, the token is read back and compared: a keychain whose command line says it kept what it
-did not leaves the token in the file instead.
+did not leaves the token in the file instead, and its item is removed; an item that cannot be removed, then or on
+`auth logout`, is a `KEYCHAIN_COPY_NOT_REMOVED` warning. Signing in again for the same workspace, MCP host and API
+revokes the token kept before, or warns `PREVIOUS_TOKEN_NOT_REVOKED`.
 
 Where no keychain is reachable (`secret-tool` not installed, no session bus, a build for another system), or it
 failed, the token goes in `<user config dir>/snaphop/credentials.json`: written whole and renamed into place under
@@ -61,6 +68,8 @@ answer any of them too. Short token lifetimes, 24 hours by default, bound that.
 
 ## Consequences
 
+- `TestAKeychainItemIsOnlyItsOwnAPIs` keeps tokens for one workspace and MCP host under two APIs and checks that
+  neither API ever sees the other's token.
 - `TestATokenIsKeptInTheKeychainAndNeverAnArgument` runs each path's program calls against a fake and fails if any
   argument holds the token. `TestTheWindowsCredentialManager` runs the real Credential Manager on Windows CI.
 - The macOS keychain and the Secret Service themselves are exercised natively only by a person on such a machine;
