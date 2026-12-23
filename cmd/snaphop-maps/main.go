@@ -1,5 +1,6 @@
-// Command snaphop-maps is SnapHop Maps from the command line, for AI agents. Run it without
-// arguments for help, or `snaphop-maps schema` for the same as JSON.
+// Command snaphop-maps is the alias that runs `snaphop maps COMMAND` for a snaphop-maps 0.9.0 command
+// line, with a RENAMED warning on every run. Releases build it until 2027-06-30 (Stack ADR 0022,
+// decision 2). It refuses --api-key: set $SNAPHOP_TOKEN instead.
 package main
 
 import (
@@ -9,7 +10,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/snaphop/snaphop-maps-cli/internal/cli"
+	"github.com/snaphop/snaphop-cli/internal/cli"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -19,18 +20,17 @@ var version = "dev"
 var exit = os.Exit
 
 func main() {
-	// A reader of standard output that goes away must not end the process before it has done its part:
-	// writing then fails, and the failure is reported.
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := cli.Run(ctx, cli.Env{
-		Args:    os.Args[1:],
-		Stdin:   os.Stdin,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Getenv:  os.Getenv,
-		HomeDir: os.UserHomeDir,
-		Version: cli.Version(version, debug.ReadBuildInfo),
+	code := cli.RunMaps(ctx, cli.Env{
+		Args:      os.Args[1:],
+		Stdin:     os.Stdin,
+		Stdout:    os.Stdout,
+		Stderr:    os.Stderr,
+		Getenv:    os.Getenv,
+		HomeDir:   os.UserHomeDir,
+		ConfigDir: os.UserConfigDir,
+		Version:   cli.Version(version, debug.ReadBuildInfo),
 	})
 	stop()
 	exit(code)

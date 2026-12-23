@@ -44,7 +44,7 @@ func TestCallToolSendsOneStatelessRequest(t *testing.T) {
 			"Accept":               "application/json, text/event-stream",
 			"MCP-Protocol-Version": ProtocolVersion,
 			"Authorization":        "Bearer shk_key",
-			"User-Agent":           "snaphop-maps-cli/test",
+			"User-Agent":           "snaphop-cli/test",
 			"Origin":               "",
 		}
 		for header, want := range checks {
@@ -61,8 +61,8 @@ func TestCallToolSendsOneStatelessRequest(t *testing.T) {
 		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}],"structuredContent":{"maps":[]}}}`)
 	}))
 	defer server.Close()
-	client := &Client{Endpoint: server.URL + "/mcp", HTTP: server.Client(), UserAgent: "snaphop-maps-cli/test"}
-	result, err := client.CallTool(context.Background(), "list_maps", map[string]any{"x": 1}, "shk_key")
+	client := &Client{Endpoint: server.URL + "/mcp", HTTP: server.Client(), UserAgent: "snaphop-cli/test"}
+	result, err := client.CallTool(context.Background(), "list_maps", map[string]any{"x": 1}, Bearer("shk_key"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCallSendsNoAuthorizationWithoutAKey(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`))}, nil
 	})}}
-	result, err := client.Call(context.Background(), "ping", map[string]any{}, "")
+	result, err := client.Call(context.Background(), "ping", map[string]any{}, Credential{})
 	if err != nil || string(result) != "{}" {
 		t.Fatalf("Call = %s, %v", result, err)
 	}
@@ -91,7 +91,7 @@ func TestCallSendsNoAuthorizationWithoutAKey(t *testing.T) {
 func TestCallToolReportsTheToolsRefusal(t *testing.T) {
 	t.Parallel()
 	client := answering(200, nil, `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"structuredContent":{"error":{"code":"MAP_NOT_FOUND","message":"No map"}}}}`)
-	result, err := client.CallTool(context.Background(), "get_map", nil, "k")
+	result, err := client.CallTool(context.Background(), "get_map", nil, Bearer("k"))
 	if err != nil || !result.IsError || !strings.Contains(string(result.Structured), "MAP_NOT_FOUND") {
 		t.Fatalf("CallTool = %+v, %v", result, err)
 	}
@@ -100,7 +100,7 @@ func TestCallToolReportsTheToolsRefusal(t *testing.T) {
 func TestCallToolReadsTextWhenThereIsNoStructuredContent(t *testing.T) {
 	t.Parallel()
 	client := answering(200, nil, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","text":"{}"},{"type":"text","text":"not json"},{"type":"text","text":"{\"id\":\"m1\"}"}]}}`)
-	result, err := client.CallTool(context.Background(), "get_map", nil, "k")
+	result, err := client.CallTool(context.Background(), "get_map", nil, Bearer("k"))
 	if err != nil || string(result.Structured) != `{"id":"m1"}` {
 		t.Fatalf("CallTool = %s, %v", result.Structured, err)
 	}
@@ -115,7 +115,7 @@ func TestARefusalInWordsAloneIsARefusal(t *testing.T) {
 		`{"isError":true,"structuredContent":null}`: `""`,
 	} {
 		client := answering(200, nil, `{"jsonrpc":"2.0","id":1,"result":`+body+`}`)
-		result, err := client.CallTool(context.Background(), "get_map", nil, "k")
+		result, err := client.CallTool(context.Background(), "get_map", nil, Bearer("k"))
 		if err != nil || !result.IsError || string(result.Structured) != want {
 			t.Fatalf("CallTool = %s, %v, %v; want %s", result.Structured, result.IsError, err, want)
 		}
@@ -126,7 +126,7 @@ func TestARefusalInWordsAloneIsARefusal(t *testing.T) {
 // as U+FFFD, and the rest of the excerpt is kept.
 func TestAnExcerptKeepsWhatIsNotUTF8(t *testing.T) {
 	t.Parallel()
-	_, err := answering(502, nil, "Bad \xe9 gateway "+strings.Repeat("x", 300)).Call(context.Background(), "ping", nil, "")
+	_, err := answering(502, nil, "Bad \xe9 gateway "+strings.Repeat("x", 300)).Call(context.Background(), "ping", nil, Credential{})
 	if err == nil || !strings.HasPrefix(err.Message, "Bad Gateway: Bad � gateway xxx") || !strings.HasSuffix(err.Message, "x...") {
 		t.Fatalf("error = %+v", err)
 	}
@@ -224,7 +224,7 @@ func TestFailuresOfTheExchange(t *testing.T) {
 		"unencodable params": {
 			client: answering(200, nil, ""),
 			call: func(c *Client) *Error {
-				_, err := c.Call(context.Background(), "ping", map[string]any{"x": make(chan int)}, "")
+				_, err := c.Call(context.Background(), "ping", map[string]any{"x": make(chan int)}, Credential{})
 				return err
 			},
 			code: "INVALID_ARGUMENTS", message: "unsupported type", known: true,
@@ -244,7 +244,7 @@ func TestFailuresOfTheExchange(t *testing.T) {
 			call := tc.call
 			if call == nil {
 				call = func(c *Client) *Error {
-					_, err := c.CallTool(context.Background(), "list_maps", map[string]any{}, "k")
+					_, err := c.CallTool(context.Background(), "list_maps", map[string]any{}, Bearer("k"))
 					return err
 				}
 			}
@@ -267,7 +267,7 @@ func TestCallReadsTheReplyAmongServerSentEvents(t *testing.T) {
 	body := ": a comment\r\n\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\n" +
 		"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":1,\"result\":{\"structuredContent\":{\"maps\":[]}}}\r\n\r\n"
 	client := answering(200, http.Header{"Content-Type": {"Text/Event-Stream; charset=utf-8"}}, body)
-	result, err := client.CallTool(context.Background(), "list_maps", nil, "k")
+	result, err := client.CallTool(context.Background(), "list_maps", nil, Bearer("k"))
 	if err != nil || string(result.Structured) != `{"maps":[]}` {
 		t.Fatalf("CallTool = %s, %v", result.Structured, err)
 	}
@@ -277,7 +277,7 @@ func TestCallReadsTheReplyAmongServerSentEvents(t *testing.T) {
 func TestCallReadsAReplyInOneDataLine(t *testing.T) {
 	t.Parallel()
 	body := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"id\":\"m1\"}}}\n\n"
-	result, err := answering(200, http.Header{"Content-Type": {"text/event-stream"}}, body).CallTool(context.Background(), "get_map", nil, "k")
+	result, err := answering(200, http.Header{"Content-Type": {"text/event-stream"}}, body).CallTool(context.Background(), "get_map", nil, Bearer("k"))
 	if err != nil || string(result.Structured) != `{"id":"m1"}` {
 		t.Fatalf("CallTool = %s, %v", result.Structured, err)
 	}
@@ -290,7 +290,7 @@ func TestASecretIsRedactedBeforeTheBodyIsCut(t *testing.T) {
 	key := "sh_agent_" + strings.Repeat("A", 43)
 	client := answering(502, nil, strings.Repeat("x", 180)+" "+key+" and more")
 	client.Redact = func(text string) string { return strings.ReplaceAll(text, key, "[REDACTED]") }
-	_, err := client.Call(context.Background(), "ping", nil, key)
+	_, err := client.Call(context.Background(), "ping", nil, Bearer(key))
 	if err == nil || strings.Contains(err.Message, "sh_agent_AAAA") || !strings.Contains(err.Message, "[REDACTED]") {
 		t.Fatalf("error = %+v", err)
 	}
@@ -329,7 +329,7 @@ func TestATimeoutWhileTheAnswerArrivesIsATimeout(t *testing.T) {
 		expire()
 		return resp, err
 	})}}
-	_, err := client.Call(ctx, "ping", nil, "")
+	_, err := client.Call(ctx, "ping", nil, Credential{})
 	if err == nil || err.Code != "TIMEOUT" || err.Status != 200 || err.OutcomeKnown() {
 		t.Fatalf("error = %+v", err)
 	}
@@ -354,7 +354,7 @@ func TestAnErrorBodySaysWhetherTheServiceSentIt(t *testing.T) {
 		"nothing":    {"", "HTTP_401", "Unauthorized", false},
 	}
 	for name, tc := range cases {
-		_, err := answering(401, nil, tc.body).Call(context.Background(), "ping", nil, "k")
+		_, err := answering(401, nil, tc.body).Call(context.Background(), "ping", nil, Bearer("k"))
 		if err == nil || err.Code != tc.code || err.Message != tc.message || err.FromService != tc.fromService {
 			t.Errorf("%s: error = %+v", name, err)
 		}
@@ -363,7 +363,7 @@ func TestAnErrorBodySaysWhetherTheServiceSentIt(t *testing.T) {
 
 func TestRetryAfterIsKept(t *testing.T) {
 	t.Parallel()
-	_, err := answering(429, http.Header{"Retry-After": {"120"}}, "").Call(context.Background(), "ping", nil, "")
+	_, err := answering(429, http.Header{"Retry-After": {"120"}}, "").Call(context.Background(), "ping", nil, Credential{})
 	if err == nil || err.Code != "HTTP_429" || err.RetryAfter != "120" {
 		t.Fatalf("error = %+v", err)
 	}
@@ -380,7 +380,7 @@ func TestTimeoutSaysTheOutcomeIsUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	client := &Client{Endpoint: server.URL + "/mcp", HTTP: server.Client()}
-	_, err := client.Call(ctx, "ping", nil, "")
+	_, err := client.Call(ctx, "ping", nil, Credential{})
 	if err == nil || err.Code != "TIMEOUT" || err.OutcomeKnown() {
 		t.Fatalf("error = %+v", err)
 	}
@@ -402,7 +402,7 @@ func TestAServersMessageIsBounded(t *testing.T) {
 		"long code":      answering(400, nil, `{"error":{"code":"`+strings.Repeat("C", 2*MaxMessageBytes)+`","message":"m"}}`),
 	} {
 		client.Redact = func(text string) string { return strings.ReplaceAll(text, key, "[REDACTED]") }
-		_, err := client.Call(context.Background(), "ping", nil, "")
+		_, err := client.Call(context.Background(), "ping", nil, Credential{})
 		if err == nil || len(err.Message) > MaxMessageBytes+3 || len(err.Code) > MaxMessageBytes+3 || strings.Contains(err.Message, "sh_agent_A") {
 			t.Fatalf("%s: error = %+v", name, err)
 		}
@@ -412,5 +412,66 @@ func TestAServersMessageIsBounded(t *testing.T) {
 		if name == "json-rpc error" && (!strings.HasSuffix(err.Message, "...") || !utf8.ValidString(err.Message)) {
 			t.Fatalf("%s: message = %q", name, err.Message)
 		}
+	}
+}
+
+// TestACredentialIsOneHeader: a token goes as a bearer header, an agent session as its own header and
+// no Authorization, and nothing as neither.
+func TestACredentialIsOneHeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		credential           Credential
+		authorization, agent string
+	}{
+		{Bearer("sh_x"), "Bearer sh_x", ""},
+		{Session("ses_x"), "", "ses_x"},
+		{Credential{}, "", ""},
+	} {
+		client := &Client{Endpoint: "https://mcp.example/maps", HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") != tc.authorization || r.Header.Get(SessionHeader) != tc.agent {
+				t.Errorf("%+v sent Authorization %q and %s %q", tc.credential, r.Header.Get("Authorization"), SessionHeader, r.Header.Get(SessionHeader))
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`))}, nil
+		})}}
+		if _, err := client.Call(context.Background(), "ping", nil, tc.credential); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestAProposalIsNotAFailure: a 202 naming its pending_action is the product's answer, a proposal
+// that waits for a person, and so is a tool result that says it is waiting. A pre-approved one says
+// applied, and is an ordinary answer.
+func TestAProposalIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	const pending = `{"pending_action":"pa_1","status":"waiting","digest":"d","expires_at":"2026-12-24T00:00:00Z","link":"https://dash.snaphop.ai/w/ws_1/pending-actions/jobrobot/pa_1"}`
+	header := http.Header{}
+	header.Set(CorrelationHeader, "c-1")
+	result, err := answering(202, header, pending).CallTool(context.Background(), "publish_site", nil, Bearer("k"))
+	if err != nil || !result.Proposed || result.IsError || string(result.Structured) != pending || result.CorrelationID != "c-1" {
+		t.Fatalf("CallTool = %+v, %v", result, err)
+	}
+	for body, proposed := range map[string]bool{
+		`{"structuredContent":` + pending + `}`:                                             true,
+		`{"structuredContent":{"pending_action":"pa_1","status":"applied"}}`:                false,
+		`{"structuredContent":{"status":"waiting"}}`:                                        false,
+		`{"isError":true,"structuredContent":{"pending_action":"pa_1","status":"waiting"}}`: false,
+	} {
+		result, err := answering(200, nil, `{"jsonrpc":"2.0","id":1,"result":`+body+`}`).CallTool(context.Background(), "publish_site", nil, Bearer("k"))
+		if err != nil || result.Proposed != proposed {
+			t.Fatalf("%s: Proposed = %v, %v", body, result.Proposed, err)
+		}
+	}
+	// A 202 that names no pending action is what it always was: an answer that may come to anything.
+	if _, err := answering(202, nil, `{"status":"waiting"}`).CallTool(context.Background(), "publish_site", nil, Bearer("k")); err == nil || err.Code != "HTTP_202" {
+		t.Fatalf("a 202 without a pending action = %v", err)
+	}
+}
+
+func TestAServicesErrorObjectIsKept(t *testing.T) {
+	t.Parallel()
+	_, err := answering(403, nil, `{"error":{"code":"PERSON_REQUIRED","message":"Only a person","reason":"billing"}}`).Call(context.Background(), "ping", nil, Bearer("k"))
+	if err == nil || err.Code != "PERSON_REQUIRED" || !err.FromService || !strings.Contains(string(err.Body), `"reason":"billing"`) {
+		t.Fatalf("error = %+v", err)
 	}
 }

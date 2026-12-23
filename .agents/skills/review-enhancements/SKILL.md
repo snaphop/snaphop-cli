@@ -1,6 +1,6 @@
 ---
 name: review-enhancements
-description: Review and triage the complete SnapHop Maps CLI enhancement queue when asked to validate all feature requests or proposals. Classify requests and identify missing information without implementing them.
+description: Review and triage the complete SnapHop CLI enhancement queue when asked to validate all feature requests or proposals. Classify requests and identify missing information without implementing them.
 ---
 
 # Review Enhancements
@@ -14,13 +14,13 @@ Read [AGENTS.md](../../../AGENTS.md), [SECURITY.md](../../../SECURITY.md),
 [CONTRIBUTING.md](../../../CONTRIBUTING.md), [DESIGN.md](../../../DESIGN.md),
 [architecture](../../../docs/architecture.md), [operations](../../../docs/operations.md),
 [traceability](../../../docs/requirements-traceability.md) and the [decision index](../../../docs/decisions/README.md).
-The GitHub repository is `snaphop/snaphop-maps-cli`; use an available connector or `gh`.
+The GitHub repository is `snaphop/snaphop-cli`; use an available connector or `gh`.
 Suspected vulnerabilities follow the private reporting policy, with no public exploit details or secrets.
 
 List every open issue with the organization's Feature type or the `enhancement` label, excluding pull requests:
 
 ```bash
-gh api --paginate 'repos/snaphop/snaphop-maps-cli/issues?state=open&per_page=100' \
+gh api --paginate 'repos/snaphop/snaphop-cli/issues?state=open&per_page=100' \
   --jq '.[] | select(.pull_request == null) | select(.type.name == "Feature" or any(.labels[]; .name == "enhancement")) | [.number, .title] | @tsv'
 ```
 
@@ -40,8 +40,8 @@ tests, documented requirements and accepted decisions. Distinguish already relea
 on `main`. Identify duplicates and superseding requests without assuming their scopes match.
 
 Determine ownership: this repository owns parsing, MCP transport, diagnostics, credential persistence and skill
-distribution. SnapHop Maps owns tools, validation, authorization, publication, viewer and installation limits;
-snaphop-build-deploy owns release automation. A new service operation needs its MCP tool before a named command
+distribution. each product owns its tools, validation, authorization, confirmation and limits;
+snaphop-build-deploy owns release automation. A new product operation needs its MCP tool, and its tool file copied, before a named command
 here. Assess compatibility of JSON output, exit statuses, flags, credential binding and embedded skill behavior.
 A new runtime dependency requires an ADR. Preserve public CI and maintainer release controls.
 

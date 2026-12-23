@@ -5,6 +5,62 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which replaces `snaphop-maps` (Stack ADR
+0022; ADRs 0014 to 0020). The first release signed with ML-DSA-65.
+
+### Added
+
+- `snaphop PRODUCT COMMAND` for the products behind the control plane, at `https://mcp.snaphop.ai/<product>`:
+  `maps`, `jobrobot` and `sign`. Every product has `tools`, `call`, `guide` and `ping`. SnapHop Maps' commands are
+  generated from a copy of its tool file, recorded with its commit and SHA-256 (ADR 0015).
+- `snaphop products`, which lists them offline, and `snaphop version`, which names each tool file's commit and
+  SHA-256.
+- `$SNAPHOP_TOKEN_COMMAND`: a JSON array naming a program that prints one token, run with no shell, for at most 10
+  seconds, its output read up to 4 KiB, its standard error never shown (ADR 0017).
+- `$SNAPHOP_AGENT_SESSION`: on a contained VM, sent as `SnapHop-Agent-Session`, with no token, only to the proxy
+  `$SNAPHOP_MCP_URL` names, and refused without it.
+- `$SNAPHOP_MCP_URL` and `$SNAPHOP_API_URL`, to reach another control plane, such as a local one.
+- `snaphop auth login --with-token --workspace ws_...`, which reads a token from standard input and keeps it in the
+  macOS keychain, the Secret Service or the Windows Credential Manager, never through a command line, or else in a
+  `0600` file with a `CREDENTIALS_IN_FILE` warning, bound to the control plane it is for (ADR 0016). `auth status`
+  says where a command's token comes from, never the token; `auth logout` revokes it and forgets it. Signing in
+  again for the same workspace revokes the token it replaces, or warns `PREVIOUS_TOKEN_NOT_REVOKED`.
+- `snaphop workspace list` and `snaphop workspace use ws_...`, and `--workspace` for one command.
+- Exit status 8: a proposal waiting for a person, printed with its dash link, with a `PROPOSED` warning not to
+  repeat it (ADR 0018). `PERSON_REQUIRED` is a refusal, exit status 3, with the product's reason.
+- `snaphop verify-release DIR`, which checks a release's ML-DSA-65 signature over `release-manifest.txt`, its tag,
+  its `SHA256SUMS` and then its files (ADR 0020), and `scripts/release-manifest.sh`, which writes the manifest. It
+  refuses a directory holding anything `SHA256SUMS` does not list (`UNLISTED_FILE`), and a build that is no tagged
+  release warns `OLDER_NOT_CHECKED`, since it cannot tell an older release.
+
+### Changed
+
+- The binary is `snaphop`, from `cmd/snaphop`, in the module `github.com/snaphop/snaphop-cli`; the skill is
+  `skills/snaphop`, packed as `snaphop-skill.zip`.
+- `snaphop-maps` is now an alias that runs `snaphop maps COMMAND`, with 0.9.0's command names, flags and exit
+  statuses, and warns `RENAMED` first on every run. Releases build it until 2027-06-30 (ADR 0014).
+- Exit status 6 now means `auth login` received a token but could not keep it; it is then revoked, and
+  `error.revoked` says whether that worked.
+- Every https request is TLS 1.3 offering only `X25519MLKEM768`, and anything else is refused, `TLS_REFUSED`, with
+  no opt-out (ADR 0019).
+- A token from the environment must have a SnapHop API token's shape (`INVALID_TOKEN`), and no credential for the
+  address is `NO_TOKEN`, or `TOKEN_NOT_FOR_ADDRESS` when one is bound elsewhere. The control plane's refusal of a
+  token keeps its own code, `TOKEN_INVALID`.
+- An answer is redacted of any secret the run holds, standard output included.
+- A program this one runs, `$SNAPHOP_TOKEN_COMMAND`'s or a keychain's, gets no `SNAPHOP_` variable.
+- An address refused for credentials, a query or a fragment is no longer quoted in the error, and a host outside
+  ASCII, such as one with a fullwidth letter or dot, is refused.
+- A kept token's keychain item is named for its API as well as its workspace and MCP host, and ends in the SHA-256
+  of those three, so a keychain that matches names without regard to case never mixes up `ws_Ab` and `ws_ab`. An
+  item that cannot be removed, or that `auth logout` cannot reach, is a `KEYCHAIN_COPY_NOT_REMOVED` warning.
+- A host with a percent sign, such as an IPv6 zone (`https://[fe80::1%25en0]`), is refused with `INVALID_URL`.
+
+### Removed
+
+- `--api-key`: no flag takes a secret. The alias refuses it with `SECRET_ON_COMMAND_LINE`, exit status 2.
+- `credentials`, which `auth status` replaces; the alias still runs it as `auth status`.
+- The `DEPRECATED` warning and `schema`'s `deprecated`, which were snaphop-maps-cli's.
+
 ## 0.9.0 — 2026-12-23
 
 This is the last release of `snaphop-maps` (ADR 0013, Stack ADR 0022). The `snaphop` command, from

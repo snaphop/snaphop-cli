@@ -29,7 +29,10 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with: {go-version-file: go.mod, cache: true}
+      # Ubuntu 26.04's OpenSSL is 3.5, so the test that signs a release with it must run, not skip.
       - run: make check
+        env:
+          SNAPHOP_REQUIRE_OPENSSL_TEST: "1"
       - name: Dependency vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
       # Cross-compiles every release platform, which were six jobs of their own: Go builds each from
@@ -39,6 +42,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           make -j "$(nproc)" \
+            dist/snaphop-linux-amd64 dist/snaphop-linux-arm64 \
+            dist/snaphop-darwin-amd64 dist/snaphop-darwin-arm64 \
+            dist/snaphop-windows-amd64.exe dist/snaphop-windows-arm64.exe \
             dist/snaphop-maps-linux-amd64 dist/snaphop-maps-linux-arm64 \
             dist/snaphop-maps-darwin-amd64 dist/snaphop-maps-darwin-arm64 \
             dist/snaphop-maps-windows-amd64.exe dist/snaphop-maps-windows-arm64.exe
@@ -47,8 +53,8 @@ jobs:
         # A refused upload, such as one over the artifact storage quota, must not fail the checks.
         continue-on-error: true
         with:
-          name: snaphop-maps-binaries
-          path: dist/snaphop-maps-*
+          name: snaphop-binaries
+          path: dist/snaphop-*
           retention-days: 7
 
   # Race tests and the same coverage floor on the other systems, whose file system and links, as skill install

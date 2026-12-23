@@ -1,6 +1,6 @@
 ---
 name: review-prs
-description: Review and process the complete SnapHop Maps CLI pull request queue when asked to review, test or resolve open PRs. Apply CODE_REVIEW.md, resolve authorized conflicts, verify locally, and merge or clean up only when authorized.
+description: Review and process the complete SnapHop CLI pull request queue when asked to review, test or resolve open PRs. Apply CODE_REVIEW.md, resolve authorized conflicts, verify locally, and merge or clean up only when authorized.
 ---
 
 # Review Pull Requests
@@ -14,7 +14,7 @@ Read [AGENTS.md](../../../AGENTS.md), [SECURITY.md](../../../SECURITY.md),
 [CONTRIBUTING.md](../../../CONTRIBUTING.md), [DESIGN.md](../../../DESIGN.md),
 [architecture](../../../docs/architecture.md), [operations](../../../docs/operations.md),
 [traceability](../../../docs/requirements-traceability.md) and the [decision index](../../../docs/decisions/README.md).
-The GitHub repository is `snaphop/snaphop-maps-cli`; use an available connector or `gh`.
+The GitHub repository is `snaphop/snaphop-cli`; use an available connector or `gh`.
 Suspected vulnerabilities follow the private reporting policy, with no public exploit details or secrets.
 
 List all open PRs, including Dependabot, with pagination (`gh pr list --state open --limit 1000`, or the paginated

@@ -1,6 +1,6 @@
 ---
 name: review-documentations
-description: Audit and correct the complete SnapHop Maps CLI documentation set when asked to review all project docs, skills, ADRs or runbooks against implemented code and configuration.
+description: Audit and correct the complete SnapHop CLI documentation set when asked to review all project docs, skills, ADRs or runbooks against implemented code and configuration.
 ---
 
 # Review Documentation
@@ -14,14 +14,14 @@ Read [AGENTS.md](../../../AGENTS.md), [SECURITY.md](../../../SECURITY.md),
 [CONTRIBUTING.md](../../../CONTRIBUTING.md), [DESIGN.md](../../../DESIGN.md),
 [architecture](../../../docs/architecture.md), [operations](../../../docs/operations.md),
 [traceability](../../../docs/requirements-traceability.md) and the [decision index](../../../docs/decisions/README.md).
-The GitHub repository is `snaphop/snaphop-maps-cli`; use an available connector or `gh`.
+The GitHub repository is `snaphop/snaphop-cli`; use an available connector or `gh`.
 Suspected vulnerabilities follow the private reporting policy, with no public exploit details or secrets.
 
 Read [README.md](../../../README.md), [CHANGELOG.md](../../../CHANGELOG.md), every current-state page under `docs/`
 and every ADR. Inventory tracked artifacts with `git ls-files`, plus relevant new files in the working tree.
 Include `CLAUDE.md`, `GEMINI.md`, review skills and their metadata and Claude links, the embedded usage skill,
-`go.mod`, `Makefile`, `.github/`, `security/` policy docs, and script usage and comments. The command table and
-`internal/cli/testdata/tools.json` are contract evidence. Preserve upstream `LICENSE` text.
+`go.mod`, `Makefile`, `.github/`, `security/` policy docs, and script usage and comments. The command tables and
+`internal/catalog/*.json` copies are contract evidence. Preserve upstream `LICENSE` text.
 Record the initial inventory; do not silently limit the review to `docs/`.
 
 ## Establish facts and reconcile
