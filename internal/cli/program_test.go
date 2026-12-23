@@ -16,6 +16,10 @@ import (
 // that prints a token, writes a secret to standard error, prints too much, sleeps or exits 3.
 const helperProgram = "snaphop-test-program"
 
+// plantedStderr is what the token helper writes to standard error: not token-shaped, so that no
+// redaction hides it, and only discarding it keeps it out of the output.
+const plantedStderr = "diagnostic planted-on-stderr-7f3a"
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == helperProgram {
 		os.Exit(helper(os.Args[2], os.Args[3:]))
@@ -26,12 +30,20 @@ func TestMain(m *testing.M) {
 func helper(mode string, args []string) int {
 	switch mode {
 	case "token":
-		fmt.Fprintln(os.Stderr, "secret on stderr "+otherToken)
+		fmt.Fprintln(os.Stderr, plantedStderr)
 		fmt.Println(controlPlaneToken)
 	case "echo":
 		// Prints its standard input and its arguments.
 		in, _ := io.ReadAll(os.Stdin)
 		fmt.Printf("%s|%s", in, strings.Join(args, " "))
+	case "env":
+		// Prints the names of the SNAPHOP_ variables it was given, and whether it was given PATH.
+		for _, entry := range os.Environ() {
+			if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(strings.ToUpper(name), "SNAPHOP_") {
+				fmt.Println(name)
+			}
+		}
+		fmt.Print("path=", os.Getenv("PATH") != "")
 	case "flood":
 		fmt.Print(strings.Repeat("x", 5000))
 	case "sleep":
@@ -86,13 +98,27 @@ func TestATokenCommandRunsForReal(t *testing.T) {
 	h.vars["SNAPHOP_TOKEN_COMMAND"] = `["` + strings.ReplaceAll(os.Args[0], `\`, `\\`) + `", "` + helperProgram + `", "token"]`
 	o := h.maps("list-maps")
 	o.success(t)
-	if r := s.only(); r.Auth != "Bearer "+controlPlaneToken || strings.Contains(o.stdout+o.stderr, otherToken) {
+	if r := s.only(); r.Auth != "Bearer "+controlPlaneToken || strings.Contains(o.stdout+o.stderr, "planted-on-stderr") {
 		t.Fatalf("sent %q; stderr %s", r.Auth, o.stderr)
 	}
 	h.vars["SNAPHOP_TOKEN_COMMAND"] = strings.Replace(h.vars["SNAPHOP_TOKEN_COMMAND"], `"token"`, `"exit3"`, 1)
 	o = h.maps("list-maps")
 	if p := o.failure(t, exitFailure, "TOKEN_COMMAND_FAILED"); *p.ExitStatus != 3 || strings.Contains(o.stderr, otherToken) || strings.Contains(o.stderr, "failed with") {
 		t.Fatalf("error %+v", p)
+	}
+}
+
+// TestAProgramGetsNoSnapHopVariable: a token command or a keychain's command line runs with this
+// program's environment, but without $SNAPHOP_TOKEN, $SNAPHOP_AGENT_SESSION, $SNAPHOP_MAPS_API_KEY or
+// any other SNAPHOP_ variable. Not parallel: it sets the process's environment.
+func TestAProgramGetsNoSnapHopVariable(t *testing.T) {
+	for name, value := range map[string]string{"SNAPHOP_TOKEN": controlPlaneToken, "SNAPHOP_AGENT_SESSION": "ses_abcdefgh",
+		"SNAPHOP_MAPS_API_KEY": "legacy-key", "SNAPHOP_TOKEN_COMMAND": `["x"]`, "snaphop_lower": "x"} {
+		t.Setenv(name, value)
+	}
+	out, err := runProgram(context.Background(), []string{os.Args[0], helperProgram, "env"}, nil, 4<<10)
+	if err != nil || string(out) != "path=true" {
+		t.Fatalf("the program saw %q, %v", out, err)
 	}
 }
 

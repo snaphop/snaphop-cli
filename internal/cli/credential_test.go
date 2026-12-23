@@ -156,7 +156,8 @@ func TestAnAgentSessionGoesOnlyToTheProxy(t *testing.T) {
 		t.Fatalf("status %v", out)
 	}
 	// Without a proxy, it would go to the control plane: refused unsent.
-	for _, mcp := range []string{"", DefaultMCPURL, "https://MCP.snaphop.ai."} {
+	// Nor to any other host on snaphop.ai.
+	for _, mcp := range []string{"", DefaultMCPURL, "https://MCP.snaphop.ai.", "https://snaphop.ai", "https://api.snaphop.ai", "https://proxy.eu.SnapHop.ai:8443/x"} {
 		h.vars["SNAPHOP_MCP_URL"] = mcp
 		h.maps("list-maps").failure(t, exitUsage, "AGENT_SESSION_WITHOUT_PROXY")
 	}

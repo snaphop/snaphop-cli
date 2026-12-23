@@ -243,7 +243,7 @@ const (
 
 var exitStatuses = []exitStatus{
 	{exitOK, "Done. Standard output holds the answer."},
-	{exitFailure, "This program could not do its own part, such as reading standard input, running $SNAPHOP_TOKEN_COMMAND, reading a kept token or verifying a release. Nothing was sent."},
+	{exitFailure, "This program could not do its own part, such as reading standard input, running $SNAPHOP_TOKEN_COMMAND, reading a kept token or verifying a release. Nothing was sent to a product; auth logout may still have revoked the token before it failed to forget it, as error.message says."},
 	{exitUsage, "The command line or the environment is wrong or incomplete. Nothing was sent. error.code says what to change."},
 	{exitRefused, "The service refused the request and changed nothing. error.code is the service's code, or REFUSED when it gave none, and error.hint the next step. PERSON_REQUIRED means only a person can do it, on dash."},
 	{exitTransport, "The exchange failed. Unless error.outcomeKnown is true, the request may have been carried out; error.hint says what to check before repeating it."},

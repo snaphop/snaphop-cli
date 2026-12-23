@@ -9,8 +9,11 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -96,7 +99,8 @@ func TestVerifyRelease(t *testing.T) {
 	}
 	dir := signer.release(t, "v0.10.0", releaseContext, releaseFiles)
 	out := harness(other.pem, signer.pem).run("verify-release", dir, "--tag", "v0.10.0").success(t)
-	if out["verified"] != true || out["tag"] != "v0.10.0" || out["keySha256"] != signer.sha || len(out["checked"].([]any)) != 3 || len(out["missing"].([]any)) != 0 {
+	if out["verified"] != true || out["tag"] != "v0.10.0" || out["keySha256"] != signer.sha || len(out["checked"].([]any)) != 3 || len(out["missing"].([]any)) != 0 ||
+		out["olderChecked"] != true {
 		t.Fatalf("verified %v", out)
 	}
 	// Only the files downloaded are checked, and the rest named.
@@ -110,10 +114,18 @@ func TestVerifyRelease(t *testing.T) {
 	newer := signer.release(t, "v0.11.0", releaseContext, releaseFiles)
 	harness(signer.pem).run("verify-release", newer).success(t)
 	older := signer.release(t, "v0.9.9", releaseContext, releaseFiles)
-	harness(signer.pem).run("verify-release", older, "--allow-older").success(t)
-	dev := harness(signer.pem)
-	dev.version = "dev"
-	dev.run("verify-release", older).success(t)
+	if out := harness(signer.pem).run("verify-release", older, "--allow-older").success(t); out["olderChecked"] != false {
+		t.Fatalf("verified %v", out)
+	}
+	// A build that is no tagged release cannot tell an older release, and says so.
+	for _, version := range []string{"dev", "v0.10.1-0.20261223090000-0123456789ab", "v0.10.0-3-g54e1e6f"} {
+		dev := harness(signer.pem)
+		dev.version = version
+		o := dev.run("verify-release", older)
+		if out := o.success(t); out["olderChecked"] != false || strings.Join(o.warnings(t), " ") != "OLDER_NOT_CHECKED" || !strings.Contains(o.stderr, version) {
+			t.Fatalf("%s: %s %s", version, o.stdout, o.stderr)
+		}
+	}
 }
 
 func toStrings(value any) []string {
@@ -177,6 +189,16 @@ func TestVerifyReleaseRefusals(t *testing.T) {
 			_ = os.Mkdir(filepath.Join(dir, "snaphop-skill.zip"), 0o700)
 			return dir
 		}, nil, nil, exitFailure, "FILE_MISMATCH"},
+		{"a file not listed", func(t *testing.T) string {
+			dir := signer.release(t, "v0.10.1", releaseContext, releaseFiles)
+			write(t, dir, "snaphop-linux-arm64.patched", "extra")
+			return dir
+		}, nil, nil, exitFailure, "UNLISTED_FILE"},
+		{"a directory not listed", func(t *testing.T) string {
+			dir := signer.release(t, "v0.10.1", releaseContext, releaseFiles)
+			_ = os.Mkdir(filepath.Join(dir, "extra"), 0o700)
+			return dir
+		}, nil, nil, exitFailure, "UNLISTED_FILE"},
 		{"nothing downloaded", func(t *testing.T) string {
 			dir := signer.release(t, "v0.10.1", releaseContext, releaseFiles)
 			for name := range releaseFiles {
@@ -266,6 +288,56 @@ func TestALinkOutOfTheReleaseIsNotFollowed(t *testing.T) {
 	h := newHarness(t, nil)
 	h.keys, h.version = []string{signer.pem}, "v0.10.1"
 	h.run("verify-release", dir).failure(t, exitFailure, "RELEASE_UNREADABLE")
+}
+
+// TestAnOpenSSLSignatureVerifies: a manifest signed as CONTRIBUTING.md says a maintainer signs one, with
+// OpenSSL 3.5 or later and a throwaway ML-DSA-65 key made in the test's own directory, verifies, and one
+// signed under another context does not. It runs only where such an openssl is on PATH.
+func TestAnOpenSSLSignatureVerifies(t *testing.T) {
+	t.Parallel()
+	openssl, err := exec.LookPath("openssl")
+	if err != nil {
+		t.Skip("openssl is not on PATH")
+	}
+	version, _ := exec.Command(openssl, "version").Output()
+	match := regexp.MustCompile(`^OpenSSL (\d+)\.(\d+)`).FindSubmatch(version)
+	if match == nil {
+		t.Skipf("openssl is not OpenSSL: %q", version)
+	}
+	major, _ := strconv.Atoi(string(match[1]))
+	minor, _ := strconv.Atoi(string(match[2]))
+	if major < 3 || major == 3 && minor < 5 {
+		t.Skipf("openssl is %s, before 3.5, which first signs with ML-DSA", match[0])
+	}
+	keys := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command(openssl, args...).CombinedOutput(); err != nil {
+			t.Fatalf("openssl %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	key, public := filepath.Join(keys, "release.key"), filepath.Join(keys, "release.pub")
+	run("genpkey", "-algorithm", "ML-DSA-65", "-out", key)
+	run("pkey", "-in", key, "-pubout", "-out", public)
+	encoded, _ := os.ReadFile(public)
+	block, _ := pem.Decode(encoded)
+	if block == nil {
+		t.Fatalf("openssl wrote %q", encoded)
+	}
+	stand := newReleaseSigner(t, mldsa.MLDSA65())
+	signed := func(context string) string {
+		dir := stand.release(t, "v0.10.1", releaseContext, releaseFiles)
+		rewrite(t, dir, "key-sha256: "+stand.sha, "key-sha256: "+keySHA256(block.Bytes))
+		manifest, signature := filepath.Join(dir, "release-manifest.txt"), filepath.Join(dir, "release-manifest.sig")
+		run("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", manifest, "-out", signature, "-pkeyopt", "context-string:"+context)
+		return dir
+	}
+	h := newHarness(t, nil)
+	h.keys, h.version = []string{string(encoded)}, "v0.10.1"
+	if out := h.run("verify-release", signed(releaseContext), "--tag", "v0.10.1").success(t); out["keySha256"] != keySHA256(block.Bytes) {
+		t.Fatalf("verified %v", out)
+	}
+	h.run("verify-release", signed("snaphop-cluster-release")).failure(t, exitFailure, "SIGNATURE_INVALID")
 }
 
 func TestOlder(t *testing.T) {

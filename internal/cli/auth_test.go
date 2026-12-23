@@ -167,12 +167,79 @@ func TestAKeychainThatFailsLeavesTheFile(t *testing.T) {
 			!strings.Contains(o.stderr, "secret-service did not keep it") {
 			t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
 		}
+		// No copy is left in the keychain, where auth logout would not look for it.
+		if len(chain.secrets) != 0 {
+			t.Fatalf("the keychain still holds %v", chain.secrets)
+		}
 		chain.fail, chain.lie = "", false
 		h.maps("list-maps").success(t)
 		if r := s.only(); r.Auth != "Bearer "+controlPlaneToken {
 			t.Fatalf("sent %q", r.Auth)
 		}
 	}
+}
+
+// TestASecondLoginRevokesTheTokenItReplaces: signing in again for the same workspace and control plane
+// revokes the token kept before, through its own API, unless it is the same token. A revocation that
+// fails, or a kept token that cannot be read, still keeps the new one, with a warning.
+func TestASecondLoginRevokesTheTokenItReplaces(t *testing.T) {
+	t.Parallel()
+	login := func(h *harness, token string) outcome {
+		h.stdin = strings.NewReader(token)
+		return h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+	}
+	deletes := func(s *service) []string {
+		var auths []string
+		for _, r := range s.received() {
+			if r.Method == http.MethodDelete && r.Path == "/v1/token" {
+				auths = append(auths, r.Auth)
+			}
+		}
+		return auths
+	}
+	t.Run("revoked", func(t *testing.T) {
+		t.Parallel()
+		s := controlPlane(t, revoked)
+		h := newHarness(t, nil).plane(s)
+		login(h, controlPlaneToken).success(t)
+		if o := login(h, otherToken); slices.Contains(o.warnings(t), "PREVIOUS_TOKEN_NOT_REVOKED") || o.success(t)["storage"] != "file" {
+			t.Fatalf("second login: %s %s", o.stdout, o.stderr)
+		}
+		if got := deletes(s); !slices.Equal(got, []string{"Bearer " + controlPlaneToken}) {
+			t.Fatalf("revoked %q", got)
+		}
+		// The same token again is not revoked: it is the one now kept.
+		login(h, otherToken).success(t)
+		if got := deletes(s); len(got) != 1 {
+			t.Fatalf("revoked %q", got)
+		}
+	})
+	t.Run("not revoked", func(t *testing.T) {
+		t.Parallel()
+		s := controlPlane(t, func(request) answer { return answer{status: http.StatusBadGateway} })
+		h := newHarness(t, nil).plane(s)
+		login(h, controlPlaneToken).success(t)
+		o := login(h, otherToken)
+		if o.success(t)["active"] != true || !slices.Contains(o.warnings(t), "PREVIOUS_TOKEN_NOT_REVOKED") || !strings.Contains(o.stderr, "answered 502") ||
+			strings.Contains(o.stderr, "Qw7-Qw7") {
+			t.Fatalf("second login: %s %s", o.stdout, o.stderr)
+		}
+		h.maps("list-maps").success(t)
+		if r := s.received()[len(s.received())-1]; r.Auth != "Bearer "+otherToken {
+			t.Fatalf("sent %q", r.Auth)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		t.Parallel()
+		s := controlPlane(t, revoked)
+		h, _ := keychainHarness(t, "linux", s)
+		login(h, controlPlaneToken).success(t)
+		h.lookPath = func(name string) (string, error) { return "", errors.New(name + " not found") }
+		o := login(h, otherToken)
+		if o.success(t)["storage"] != "file" || strings.Join(o.warnings(t), " ") != "PREVIOUS_TOKEN_NOT_REVOKED CREDENTIALS_IN_FILE" || len(deletes(s)) != 0 {
+			t.Fatalf("second login: %s %s", o.stdout, o.stderr)
+		}
+	})
 }
 
 // TestTheFileIsTheFallback where no keychain can be reached, as on a server without a session bus.
@@ -395,14 +462,15 @@ func TestWorkspaces(t *testing.T) {
 		t.Fatalf("list %v", out)
 	}
 	h.maps("list-maps").success(t)
-	if r := s.received()[0]; r.Auth != "Bearer "+otherToken {
+	last := func() request { r := s.received(); return r[len(r)-1] }
+	if r := last(); r.Auth != "Bearer "+otherToken {
 		t.Fatalf("sent %q", r.Auth)
 	}
 	if out := h.run("workspace", "use", "ws_2").success(t); out["active"] != "ws_2" {
 		t.Fatalf("use %v", out)
 	}
 	h.maps("list-maps").success(t)
-	if r := s.received()[1]; r.Auth != "Bearer "+controlPlaneToken {
+	if r := last(); r.Auth != "Bearer "+controlPlaneToken {
 		t.Fatalf("sent %q", r.Auth)
 	}
 	h.run("workspace", "use", "ws_3").failure(t, exitUsage, "NOT_SIGNED_IN")

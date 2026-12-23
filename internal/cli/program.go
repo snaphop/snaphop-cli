@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -23,7 +25,8 @@ var (
 var errOutputTooLarge = errors.New("the program printed more than it may")
 
 // programRunner runs a program directly, with no shell: argv is its path or name and its arguments,
-// which never hold a secret. stdin, which may, is all it reads. It returns what the program printed,
+// which never hold a secret. stdin, which may, is all it reads. It gets this program's environment
+// without the SNAPHOP_ variables. It returns what the program printed,
 // up to limit bytes, or errOutputTooLarge past that; what it wrote to standard error is discarded.
 // The program is ended when ctx is.
 type programRunner func(ctx context.Context, argv []string, stdin []byte, limit int) ([]byte, error)
@@ -32,6 +35,7 @@ type programRunner func(ctx context.Context, argv []string, stdin []byte, limit 
 func runProgram(ctx context.Context, argv []string, stdin []byte, limit int) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Env = childEnvironment(os.Environ())
 	out := &capped{limit: limit}
 	cmd.Stdout = out
 	// A child that leaves the output open past its own end, as one that starts another may, is not
@@ -42,6 +46,18 @@ func runProgram(ctx context.Context, argv []string, stdin []byte, limit int) ([]
 		err = errOutputTooLarge
 	}
 	return out.kept.Bytes(), err
+}
+
+// childEnvironment is this program's environment without any SNAPHOP_ variable, so that no token,
+// agent session or other credential it was given reaches a program it runs.
+func childEnvironment(environ []string) []string {
+	kept := []string{}
+	for _, entry := range environ {
+		if name, _, _ := strings.Cut(entry, "="); !strings.HasPrefix(strings.ToUpper(name), "SNAPHOP_") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 // capped keeps what is written up to its limit, and says whether more came. It takes all of it, so

@@ -76,7 +76,12 @@ func runVerifyRelease(inv *invocation) int {
 // verifyRelease checks the release in dir, in the order Stack ADR 0022 sets: the signature, then the
 // manifest's tag and SHA256SUMS, and only then the files.
 func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
-	root, err := os.OpenRoot(dir)
+	// The directory is listed first, so that a file SHA256SUMS does not list is found.
+	entries, err := os.ReadDir(dir)
+	var root *os.Root
+	if err == nil {
+		root, err = os.OpenRoot(dir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +106,12 @@ func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
 		return nil, verificationFailed{"SIGNATURE_INVALID", "release-manifest.sig is not a signature of release-manifest.txt by the key it names."}
 	}
 	tag := fields["tag"]
+	// Only a build of a tagged release knows which releases are older than itself.
+	olderChecked := tagShape.MatchString(inv.env.Version) && !inv.on("allow-older")
+	if !tagShape.MatchString(inv.env.Version) {
+		inv.warn(Problem{Code: "OLDER_NOT_CHECKED", Message: "This build, " + inv.env.Version + ", is not a tagged release, so it cannot tell whether " + tag + " is older than the release you have.",
+			Hint: "Give --tag with the release you meant to download, or run verify-release from a tagged release of snaphop."})
+	}
 	switch {
 	case want != "" && tag != want:
 		return nil, verificationFailed{"WRONG_RELEASE", "The manifest is signed for " + tag + ", not " + want + "."}
@@ -115,11 +126,13 @@ func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
 		return nil, verificationFailed{"SUMS_MISMATCH", "SHA256SUMS is not the one the manifest signs."}
 	}
 	checked, missing := []map[string]string{}, []string{}
+	listed := map[string]bool{"release-manifest.txt": true, "release-manifest.sig": true, "SHA256SUMS": true}
 	for line := range strings.Lines(string(sums)) {
 		match := sumShape.FindStringSubmatch(strings.TrimSuffix(line, "\n"))
 		if match == nil || match[2] == "." || match[2] == ".." {
 			return nil, verificationFailed{"SUMS_INVALID", "SHA256SUMS holds a line that is not a digest and a file's name."}
 		}
+		listed[match[2]] = true
 		digest, err := hashIn(root, match[2])
 		switch {
 		case errors.Is(err, os.ErrNotExist):
@@ -132,11 +145,21 @@ func (inv *invocation) verifyRelease(dir, want string) (map[string]any, error) {
 		}
 		checked = append(checked, map[string]string{"name": match[2], "sha256": digest})
 	}
+	// Anything else in the directory came from somewhere the release does not vouch for.
+	var unlisted []string
+	for _, entry := range entries {
+		if !listed[entry.Name()] {
+			unlisted = append(unlisted, fmt.Sprintf("%q", entry.Name()))
+		}
+	}
+	if len(unlisted) > 0 {
+		return nil, verificationFailed{"UNLISTED_FILE", "The directory holds what SHA256SUMS does not list: " + strings.Join(unlisted, ", ") + "."}
+	}
 	if len(checked) == 0 {
 		return nil, verificationFailed{"NOTHING_CHECKED", "No file SHA256SUMS lists is in the directory, so nothing downloaded was checked."}
 	}
 	return map[string]any{"verified": true, "tag": tag, "commit": fields["commit"], "algorithm": fields["algorithm"],
-		"keySha256": fields["key-sha256"], "checked": checked, "missing": missing}, nil
+		"keySha256": fields["key-sha256"], "checked": checked, "missing": missing, "olderChecked": olderChecked}, nil
 }
 
 // parseManifest reads release-manifest.txt strictly: its header, then each field once, in order, as

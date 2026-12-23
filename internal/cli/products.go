@@ -258,16 +258,21 @@ func (inv *invocation) legacy(source string) *Problem {
 // without the scheme's own port or a trailing slash, so that a token bound to it is sent to no
 // other service. source names where the address was given.
 func serviceURL(raw, source string) (string, error) {
+	// An address with credentials or a query may hold a secret, so an error names only where it came from.
+	named := fmt.Sprintf("%s %q", source, raw)
+	if strings.ContainsAny(raw, "@?") {
+		named = source
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("%s %q is not a URL", source, raw)
+		return "", fmt.Errorf("%s is not a URL", named)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (scheme != "https" && scheme != "http") {
-		return "", fmt.Errorf("%s %q is not an http(s) address of a service, without credentials, query or fragment", source, raw)
+		return "", fmt.Errorf("%s is not an http(s) address of a service, without credentials, query or fragment", named)
 	}
 	if scheme == "http" && !loopback(u.Hostname()) {
-		return "", fmt.Errorf("%s %q is plain http to another machine, which would send a token unencrypted", source, raw)
+		return "", fmt.Errorf("%s is plain http to another machine, which would send a token unencrypted", named)
 	}
 	host := u.Hostname()
 	if strings.Contains(host, ":") {
@@ -289,6 +294,14 @@ func onHost(service, other string) bool {
 	u, err := url.Parse(service)
 	o, _ := url.Parse(other)
 	return err == nil && strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") == o.Hostname()
+}
+
+// snapHopHost says whether an address, which serviceURL has checked, is on snaphop.ai or any host under it, whatever its case, port,
+// path or trailing dot: SnapHop's own services, none of which is a VM host's proxy.
+func snapHopHost(service string) bool {
+	u, _ := url.Parse(service)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return host == "snaphop.ai" || strings.HasSuffix(host, ".snaphop.ai")
 }
 
 func loopback(host string) bool {

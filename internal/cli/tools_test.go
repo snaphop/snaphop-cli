@@ -293,6 +293,23 @@ func TestLocalRefusalsSendNothing(t *testing.T) {
 	}
 }
 
+// TestABadAddressHidesItsSecrets: an address refused for credentials or a query is not quoted back,
+// since what it carries may be a password or a key; one without them is, so its mistake can be seen.
+func TestABadAddressHidesItsSecrets(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"https://u:pw-secret@x/maps", "https://x/maps?key=pw-secret", "http://u:pw-secret@[::1", "ftp://u:pw-secret@x", "http://pw-secret@example.com"} {
+		_, h := mapsHarness(t, never(t))
+		o := h.maps("list-maps", "--url", raw)
+		if p := o.failure(t, exitUsage, "INVALID_URL"); strings.Contains(o.stdout+o.stderr, "pw-secret") || !strings.HasPrefix(p.Message, "--url is") {
+			t.Fatalf("%s: %s", raw, o.stderr)
+		}
+	}
+	_, h := mapsHarness(t, never(t))
+	if p := h.maps("list-maps", "--url", "ftp://x").failure(t, exitUsage, "INVALID_URL"); !strings.Contains(p.Message, `"ftp://x"`) {
+		t.Fatalf("message %q", p.Message)
+	}
+}
+
 func TestServiceAddresses(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{

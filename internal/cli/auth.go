@@ -69,9 +69,9 @@ func (inv *invocation) credential() (mcp.Credential, *Problem, int) {
 		case !sessionShape.MatchString(session):
 			return mcp.Credential{}, &Problem{Code: "INVALID_AGENT_SESSION", Message: "$SNAPHOP_AGENT_SESSION is not an agent session, ses_ and the rest.",
 				Hint: "Leave it as the VM's agent runner set it, or unset it to send a token instead."}, exitUsage
-		case !pl.mcpSet || onHost(pl.mcp, DefaultMCPURL):
+		case !pl.mcpSet || snapHopHost(pl.mcp):
 			return mcp.Credential{}, &Problem{Code: "AGENT_SESSION_WITHOUT_PROXY",
-				Message: "$SNAPHOP_AGENT_SESSION is set, but $SNAPHOP_MCP_URL does not name the host's proxy, so the session would go to " + DefaultMCPURL + " itself. Nothing was sent.",
+				Message: "$SNAPHOP_AGENT_SESSION is set, but $SNAPHOP_MCP_URL does not name the host's proxy, so the session would go to " + pl.mcp + ", one of SnapHop's own hosts. Nothing was sent.",
 				Hint:    "Set $SNAPHOP_MCP_URL to the proxy the VM reaches, http on a loopback address or https, as the VM's agent runner gives it."}, exitUsage
 		case inv.endpoint != bound:
 			return mcp.Credential{}, notFor("agent session", bound), exitUsage
@@ -295,6 +295,9 @@ func authLogin(inv *invocation) int {
 	}
 	kept := credentials.Token{Workspace: workspace, MCPURL: pl.mcp, APIURL: pl.api, Storage: credentials.StorageFile,
 		KeptAt: inv.env.now().UTC().Format(time.RFC3339)}
+	// The token kept before for this workspace and plane is read now, since the keychain item it may be
+	// in is about to be replaced, and revoked once the new one is kept.
+	previous, previousProblem := inv.previous(kept)
 	chain, why := inv.keychain()
 	if chain != nil {
 		// A keychain's command line may say it kept what it did not, so the token is read back.
@@ -308,6 +311,9 @@ func authLogin(inv *invocation) int {
 		if err == nil {
 			kept.Storage = chain.name()
 		} else {
+			// Whatever the keychain may hold for the account is removed, so that no copy is left
+			// where auth logout would not look.
+			_ = chain.remove(inv.ctx, account(kept))
 			why = chain.name() + " did not keep it: " + err.Error()
 		}
 	}
@@ -336,11 +342,42 @@ func authLogin(inv *invocation) int {
 				false: "It could not be revoked, and stays valid until it expires: revoke it on " + DashboardURL + " (API tokens), fix the cause, and sign in again."}[revoked]})
 		return exitNotKept
 	}
+	switch {
+	case previousProblem != "":
+		inv.warn(previousNotRevoked(workspace, previousProblem))
+	case previous != "" && previous != token:
+		if revoked, why := inv.revoke(pl.api, previous); !revoked {
+			inv.warn(previousNotRevoked(workspace, why))
+		}
+	}
 	if kept.Storage == credentials.StorageFile {
 		inv.warn(Problem{Code: "CREDENTIALS_IN_FILE", Message: "The token is kept in " + store.Path + ", readable only by you, because " + why + ".",
 			Hint: "Any program you run can read it, as it could read a keychain's. Tokens expire within a day by default; run `snaphop auth logout` when you are done."})
 	}
 	return inv.answerJSON(map[string]any{"workspace": workspace, "mcpUrl": pl.mcp, "apiUrl": pl.api, "storage": kept.Storage, "active": true})
+}
+
+// previous is the token kept before for this workspace and plane, if any, or why it cannot be read.
+func (inv *invocation) previous(kept credentials.Token) (string, string) {
+	store, err := inv.store()
+	var state credentials.State
+	if err == nil {
+		state, err = store.Load()
+	}
+	i := state.Find(kept.Workspace, kept.MCPURL, kept.APIURL)
+	if err != nil || i < 0 {
+		return "", ""
+	}
+	if token, problem := inv.secret(state.Tokens[i]); problem == nil {
+		return token, ""
+	}
+	return "", "its token could not be read to revoke it"
+}
+
+// previousNotRevoked is the warning that a replaced token could not be revoked.
+func previousNotRevoked(workspace, why string) Problem {
+	return Problem{Code: "PREVIOUS_TOKEN_NOT_REVOKED", Message: "The new token is kept, but the one it replaced for " + workspace + " was not revoked: " + why + ".",
+		Hint: "It stays valid until it expires. Revoke it on " + DashboardURL + " (API tokens) to end it now."}
 }
 
 // authStatus says which credential a command would send and where it comes from, never the credential.
