@@ -181,7 +181,7 @@ func TestTheFileIsTheFallback(t *testing.T) {
 	cases := map[string]func(h *harness){
 		"no secret-tool": func(*harness) {},
 		"no security":    func(h *harness) { h.goos = "darwin" },
-		"no Windows Credential Manager in this build": func(h *harness) {
+		"the Windows Credential Manager only in a build for Windows": func(h *harness) {
 			h.goos = "windows"
 		},
 	}
@@ -193,6 +193,14 @@ func TestTheFileIsTheFallback(t *testing.T) {
 			setup(h)
 			h.stdin = strings.NewReader(controlPlaneToken + "\r\n")
 			o := h.run("auth", "login", "--with-token", "--workspace", "ws_1")
+			if h.goos == "windows" && runtime.GOOS == "windows" {
+				// A build for Windows reaches the real Credential Manager instead.
+				if out := o.success(t); out["storage"] != "windows-credential-manager" {
+					t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
+				}
+				h.run("auth", "logout").success(t)
+				return
+			}
 			if out := o.success(t); out["storage"] != "file" || strings.Join(o.warnings(t), " ") != "CREDENTIALS_IN_FILE" {
 				t.Fatalf("login %s, stderr %s", o.stdout, o.stderr)
 			}
