@@ -394,3 +394,41 @@ func resum(t *testing.T, dir string) {
 	lines[3] = "sha256sums: " + hex.EncodeToString(digest[:])
 	write(t, dir, "release-manifest.txt", strings.Join(lines, "\n"))
 }
+
+// TestBuiltInReleaseKey pins the key this build trusts to the published snaphop-cli-release.pem and to the
+// key-sha256 the README names, so neither can change without the other.
+func TestBuiltInReleaseKey(t *testing.T) {
+	const want = "25663fbfeb63d496e421a888158a9e8a8113f6bcb2e2975a9546e37c6fa5a1af"
+	if len(releaseKeys) != 1 {
+		t.Fatalf("releaseKeys holds %d keys, want 1", len(releaseKeys))
+	}
+	published, err := os.ReadFile(filepath.Join("..", "..", "snaphop-cli-release.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(published)) != strings.TrimSpace(releaseKeys[0]) {
+		t.Fatal("releaseKeys[0] differs from snaphop-cli-release.pem")
+	}
+	block, rest := pem.Decode([]byte(releaseKeys[0]))
+	if block == nil || block.Type != "PUBLIC KEY" || len(strings.TrimSpace(string(rest))) != 0 {
+		t.Fatal("releaseKeys[0] is not one PEM public key")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := parsed.(*mldsa.PublicKey)
+	if !ok || key.Parameters() != mldsa.MLDSA65() {
+		t.Fatalf("releaseKeys[0] is %T, not an ML-DSA-65 key", parsed)
+	}
+	if got := keySHA256(block.Bytes); got != want {
+		t.Fatalf("key-sha256 %s, want %s", got, want)
+	}
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), want) {
+		t.Fatal("README.md does not name the key's key-sha256")
+	}
+}

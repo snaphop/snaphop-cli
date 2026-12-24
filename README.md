@@ -68,8 +68,10 @@ sha256sum release-manifest.txt SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The release public key, `snaphop-cli-release.pem`, is published here with the first signed release. It does not
-exist yet: the owner makes it before 0.10.0 is published.
+The release public key is [`snaphop-cli-release.pem`](snaphop-cli-release.pem), built into `snaphop` from 0.10.0.
+Its `key-sha256`, the SHA-256 of its DER, which each manifest names, is
+`25663fbfeb63d496e421a888158a9e8a8113f6bcb2e2975a9546e37c6fa5a1af`. Check a copy with
+`openssl pkey -pubin -in snaphop-cli-release.pem -outform DER | sha256sum`.
 
 `snaphop-maps`, the command snaphop-maps-cli 0.9.0 installed, is built beside it until 2027-06-30. It runs
 `snaphop maps COMMAND` with 0.9.0's names, flags and exit statuses, warns `RENAMED` on every run, and refuses

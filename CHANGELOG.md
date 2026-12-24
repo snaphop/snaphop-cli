@@ -6,7 +6,8 @@ section with a `### Security` subsection is a security release, and its notes sa
 ## Unreleased
 
 The first release of `snaphop`, from `github.com/snaphop/snaphop-cli`, which replaces `snaphop-maps` (Stack ADR
-0022; ADRs 0014 to 0020). The first release signed with ML-DSA-65.
+0022; ADRs 0014 to 0020). The first release signed with ML-DSA-65, by the owner's release key
+`snaphop-cli-release.pem`, key-sha256 `25663fbfeb63d496e421a888158a9e8a8113f6bcb2e2975a9546e37c6fa5a1af`.
 
 ### Added
 
